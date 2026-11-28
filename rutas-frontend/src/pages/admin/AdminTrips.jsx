@@ -73,7 +73,7 @@ export default function AdminTrips() {
   // page issues one /admin/trips request, not two. Refresh forces a re-read.
   const load = ({ force = false } = {}) => {
     setLoading(true);
-    Promise.all([getAdminTrips({ force }), getAggregateDashboard()])
+    Promise.all([getAdminTrips({ force }), getAggregateDashboard({ force })])
       .then(([t, a]) => { setTrips(t.data); setAggregate(a.data); })
       .catch(e => console.error(e))
       .finally(() => setLoading(false));

@@ -76,6 +76,24 @@ GPS_BATCH_USER_RATE_LIMIT_PER_MINUTE = _env_int(
 GPS_BATCH_MAX_SIZE = _env_int("GPS_BATCH_MAX_SIZE", 100)
 GPS_RATE_LIMIT_ENABLED = _env_bool("GPS_RATE_LIMIT_ENABLED", True)
 
+# Analytics and admin limits (P1-6). The defaults are the values that were
+# hard-coded before, so behaviour is unchanged unless the env says otherwise.
+#   ANALYTICS            per-trip reads (logs, quality, dbscan, ...)    20/min
+#   ANALYTICS_RUN_ALL    per-trip run-all, overlap                       10/min
+#   HEAVY_ANALYTICS      merged, sensitivity, evaluate                    5/min
+#   ADMIN_HEAVY          recommendations, action-items, preview-stops,
+#                        aggregate: previously unlimited                 20/min
+API_RATE_LIMIT_ENABLED = _env_bool("API_RATE_LIMIT_ENABLED", True)
+ANALYTICS_RATE_LIMIT_PER_MINUTE = _env_int("ANALYTICS_RATE_LIMIT_PER_MINUTE", 20)
+ANALYTICS_RUN_ALL_RATE_LIMIT_PER_MINUTE = _env_int("ANALYTICS_RUN_ALL_RATE_LIMIT_PER_MINUTE", 10)
+HEAVY_ANALYTICS_RATE_LIMIT_PER_MINUTE = _env_int("HEAVY_ANALYTICS_RATE_LIMIT_PER_MINUTE", 5)
+ADMIN_HEAVY_RATE_LIMIT_PER_MINUTE = _env_int("ADMIN_HEAVY_RATE_LIMIT_PER_MINUTE", 20)
+
+ANALYTICS_LIMIT = "%d/minute" % ANALYTICS_RATE_LIMIT_PER_MINUTE
+ANALYTICS_RUN_ALL_LIMIT = "%d/minute" % ANALYTICS_RUN_ALL_RATE_LIMIT_PER_MINUTE
+HEAVY_ANALYTICS_LIMIT = "%d/minute" % HEAVY_ANALYTICS_RATE_LIMIT_PER_MINUTE
+ADMIN_HEAVY_LIMIT = "%d/minute" % ADMIN_HEAVY_RATE_LIMIT_PER_MINUTE
+
 limiter = Limiter(key_func=get_remote_address)
 
 _DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{3,64}$")
@@ -109,6 +127,24 @@ def gps_identity(request: Request) -> str:
         return "user:%s" % user
     if device:
         return "device:%s" % device
+    return "ip:%s" % get_remote_address(request)
+
+
+def api_limits_disabled() -> bool:
+    """slowapi ``exempt_when`` for the analytics and admin limits."""
+    return not API_RATE_LIMIT_ENABLED
+
+
+def api_identity(request: Request) -> str:
+    """Bucket for analytics and admin limits: the signed-in user, else IP.
+
+    These routes all require a role, so a real caller always has a token.
+    Keying by user means two admins never share a bucket, even when the
+    hosting proxy makes every request arrive from the same address.
+    """
+    user = _bearer_user(request)
+    if user:
+        return "user:%s" % user
     return "ip:%s" % get_remote_address(request)
 
 

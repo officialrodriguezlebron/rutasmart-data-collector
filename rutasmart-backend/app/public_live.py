@@ -18,15 +18,14 @@ sees data at most 3 s older than before; `polled_at` says when it was computed.
 from __future__ import annotations
 
 import os
-import threading
-import time
 from datetime import datetime
-from typing import Callable, Dict, Tuple
+from typing import Callable, Dict
 
 from sqlalchemy import and_, func
 
 from app.models.gps_log import GPSLog
 from app.models.trip import Trip, TripStatusEnum
+from app.ttl_cache import SharedTTLCache  # noqa: F401  (re-exported for tests)
 
 
 def _ttl_from_env() -> float:
@@ -139,66 +138,6 @@ def compute_live_route(route_id: str, db) -> dict:
         "jeepneys":     jeepneys,
         "polled_at":    datetime.utcnow().isoformat() + "Z",
     }
-
-
-class SharedTTLCache:
-    """Tiny shared cache for one public, viewer-independent response.
-
-    Deliberately not a general caching layer: one key per route, a short TTL,
-    and a per-key lock so simultaneous misses compute once.
-
-    Bounded: the key is a public path parameter, so anyone can send endless
-    made-up route ids. Expired entries and idle locks are dropped on every
-    store, and at most ``max_keys`` routes are cached at once. Past that, a
-    route is computed without caching, which is what every request cost
-    before this cache existed.
-    """
-
-    def __init__(self, ttl_seconds: float, clock: Callable[[], float] = time.monotonic,
-                 max_keys: int = 64):
-        self.ttl = ttl_seconds
-        self.clock = clock
-        self.max_keys = max_keys
-        self._data: Dict[str, Tuple[float, dict]] = {}
-        self._locks: Dict[str, threading.Lock] = {}
-        self._guard = threading.Lock()
-
-    def _store(self, key: str, value: dict) -> None:
-        """Drop expired entries and idle locks, then cache if there is room."""
-        now = self.clock()
-        with self._guard:
-            for k in [k for k, (exp, _) in self._data.items() if exp <= now]:
-                del self._data[k]
-            for k in [k for k, lk in self._locks.items()
-                      if k not in self._data and k != key and not lk.locked()]:
-                del self._locks[k]
-            if key in self._data or len(self._data) < self.max_keys:
-                self._data[key] = (now + self.ttl, value)
-
-    def __len__(self) -> int:
-        return len(self._data)
-
-    def get(self, key: str, compute: Callable[[], dict]) -> Tuple[dict, bool]:
-        """(value, hit). A TTL of 0 disables caching."""
-        if self.ttl <= 0:
-            return compute(), False
-        hit = self._data.get(key)
-        if hit and self.clock() < hit[0]:
-            return hit[1], True
-        with self._guard:
-            lock = self._locks.setdefault(key, threading.Lock())
-        with lock:
-            hit = self._data.get(key)          # another thread may have filled it
-            if hit and self.clock() < hit[0]:
-                return hit[1], True
-            value = compute()
-            self._store(key, value)
-            return value, False
-
-    def clear(self) -> None:
-        with self._guard:
-            self._data.clear()
-            self._locks.clear()
 
 
 live_route_cache = SharedTTLCache(_ttl_from_env())

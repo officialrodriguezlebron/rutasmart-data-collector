@@ -3,10 +3,17 @@ import { authService } from "./authService";
 import { tripService } from "./tripService.js";
 import { getOrCreateDeviceId } from "../utils/deviceId";
 import { createSharedRequest } from "../utils/sharedRequest";
+import { createApiCache } from "../utils/apiCache";
 import { MERGED_TRIP_LIMIT } from "../utils/corridorSelection";
+import {
+  DEFAULT_TIMEOUT_MS, isCancel, isTimeout, retryDelayMs, timeoutFor, timeoutMessage,
+} from "../utils/httpRetry";
 
 const API = axios.create({
   baseURL: import.meta.env.VITE_API_URL,
+  // No request waits forever (P1-4). Heavy analytics get longer; see
+  // utils/httpRetry.js timeoutFor().
+  timeout: DEFAULT_TIMEOUT_MS,
   headers: {
     // API key sent on every request — set VITE_API_KEY in .env
     // Matches RUTASMART_API_KEY on the backend
@@ -104,6 +111,7 @@ export async function protectedFetch(url, options = {}) {
 // adds enforcement). Sending it now means enforcement can be switched on
 // without a second frontend change.
 API.interceptors.request.use((config) => {
+  if (config.timeout === DEFAULT_TIMEOUT_MS) config.timeout = timeoutFor(config.url);
   const token = authService.getToken();
   if (token) {
     config.headers = config.headers || {};
@@ -112,16 +120,50 @@ API.interceptors.request.use((config) => {
   return config;
 });
 
-// ── Treat a 401 on a protected route as an expired session ─────────────────
+/** Wait ms, or reject at once if the request is cancelled meanwhile. */
+function waitUnlessAborted(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new axios.CanceledError("canceled"));
+    const t = setTimeout(() => { signal?.removeEventListener?.("abort", onAbort); resolve(); }, ms);
+    function onAbort() { clearTimeout(t); reject(new axios.CanceledError("canceled")); }
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+  });
+}
+
+// ── Responses: expired session, GET retry (P1-5), readable timeouts ────────
 API.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
     const status = error?.response?.status;
-    const url = error?.config?.url || "";
+    const config = error?.config;
+    const url = config?.url || "";
     if (status === 401 && !isLoginRequest(url)) expireSession();
+
+    // Transient failures of a GET are retried a few times; see httpRetry.js
+    // for exactly which and why. Anything else fails straight away.
+    if (config && !isCancel(error)) {
+      const attempt = config.__retryCount || 0;
+      const wait = retryDelayMs(error, attempt);
+      if (wait != null) {
+        config.__retryCount = attempt + 1;
+        await waitUnlessAborted(wait, config.signal);
+        return API(config);
+      }
+    }
+    if (isTimeout(error)) error.message = timeoutMessage(error);
     return Promise.reject(error);
   }
 );
+
+/**
+ * Shared cache for cheap admin reads (P1-1, utils/apiCache.js). Keys:
+ *   aggregate, ml-status, recs:<route>:<dir>, published:<route>:<dir|*>,
+ *   stopzones:<route>:<dir> (public map). Writes drop what they change.
+ */
+const ADMIN_TTL_MS = 30000;
+const apiCache = createApiCache();
+const cached = (key, fetcher, { force = false, ttlMs = ADMIN_TTL_MS } = {}) =>
+  apiCache.get(key, fetcher, { ttlMs, force });
 
 // ── Auth ───────────────────────────────────────────────────────────────────
 export const loginAdmin     = (data) => API.post("/auth/login/admin", data);
@@ -171,36 +213,62 @@ const sharedAdminTrips = createSharedRequest(() => API.get("/admin/trips"), { tt
 export const getAdminTrips = ({ force = false } = {}) => sharedAdminTrips.get({ force });
 export const invalidateAdminTrips = () => sharedAdminTrips.invalidate();
 export const getAdminStats        = () => API.get("/admin/stats");
-export const getAggregateDashboard = () => API.get("/admin/aggregate");
+export const getAggregateDashboard = ({ force = false } = {}) =>
+  cached("aggregate", () => API.get("/admin/aggregate"), { force });
+
+/** After a trip is deleted or imported every cached admin read may change. */
+export function invalidateAdminData() {
+  invalidateAdminTrips();
+  apiCache.invalidate();
+}
 export const deleteTrip    = (tripId) =>
-  API.delete(`/admin/trip/${tripId}`).then((r) => { invalidateAdminTrips(); return r; });
+  API.delete(`/admin/trip/${tripId}`).then((r) => { invalidateAdminData(); return r; });
 export const importTripCSV = (file) => {
   const fd = new FormData();
   fd.append("file", file);
   return API.post("/admin/import", fd, {
     headers: { "Content-Type": "multipart/form-data" },
-  }).then((r) => { invalidateAdminTrips(); return r; });
+  }).then((r) => { invalidateAdminData(); return r; });
 };
   
 // ── Stop Zones ─────────────────────────────────────────────────────────────
+/** Publishing replaces zones, so every cached zone read is dropped. */
 export const publishStopZones  = (routeId, direction) =>
-  API.post(`/admin/route/${routeId}/publish-stops?direction=${encodeURIComponent(direction)}`);
+  API.post(`/admin/route/${routeId}/publish-stops?direction=${encodeURIComponent(direction)}`)
+    .then((r) => {
+      ["published:", "recs:", "stopzones:"].forEach((p) => apiCache.invalidate(p));
+      return r;
+    });
 export const getPublishedStops = (routeId, direction) =>
-  API.get(`/admin/route/${routeId}/published-stops?direction=${encodeURIComponent(direction)}`);
+  cached(`published:${routeId}:${direction}`, () =>
+    API.get(`/admin/route/${routeId}/published-stops?direction=${encodeURIComponent(direction)}`));
 /** Both directions in one cheap read: { directions: { DIR: { published, stop_zones: <count> } } }. */
 export const getPublishedStopsSummary = (routeId) =>
-  API.get(`/admin/route/${routeId}/published-stops`);
+  cached(`published:${routeId}:*`, () => API.get(`/admin/route/${routeId}/published-stops`));
 export const getStopZonePreview = (routeId, direction) =>
   API.get(`/admin/route/${routeId}/preview-stops?direction=${encodeURIComponent(direction)}`);
 
 export const getStopZoneRecommendations = (routeId, direction) =>
-  API.get(`/stop-zones/recommendations?route_id=${encodeURIComponent(routeId)}&direction=${encodeURIComponent(direction)}`);
+  cached(`recs:${routeId}:${direction}`, () =>
+    API.get(`/stop-zones/recommendations?route_id=${encodeURIComponent(routeId)}&direction=${encodeURIComponent(direction)}`));
+
+/**
+ * Public published stop zones (passenger map). Anonymous, so plain fetch with
+ * no API key, as before. Cached per direction for a minute: toggling the
+ * direction back no longer refetches.
+ */
+export const getPublicStopZones = (routeId, direction) =>
+  cached(`stopzones:${routeId}:${direction}`, () =>
+    fetch(`${import.meta.env.VITE_API_URL}/public/route/${routeId}/stop-zones?direction=${encodeURIComponent(direction)}`)
+      .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }),
+  { ttlMs: 60000 });
 
 export const getActionItems = () => API.get("/admin/action-items");
 
 // ── ML / Random Forest — router prefix is /api/clusters (not /clusters) ────
-export const getMlStatus       = ()     => API.get("/api/clusters/ml-status");
-export const runMlRandomForest = (body) => API.post("/api/clusters/ml-random-forest", body);
+export const getMlStatus       = ()     => cached("ml-status", () => API.get("/api/clusters/ml-status"));
+export const runMlRandomForest = (body) =>
+  API.post("/api/clusters/ml-random-forest", body).then((r) => { apiCache.invalidate("ml-status"); return r; });
 
 // ── Algorithm comparison (merged across all trips) ──────────────────────────
 export const runMergedCompare = (tripIds, epsM = 50, minSamples = 5) =>
