@@ -170,3 +170,35 @@ def test_cached_entry_point_opens_no_session_on_hit(db):
     b = get_live_route_cached("MR-001", factory)
     assert a is b and len(opened) == 1
     live_route_cache.clear()
+
+
+# ── bounded: made-up route ids cannot grow memory ────────────────────────────
+
+def test_random_route_ids_do_not_grow_the_cache():
+    clock = Clock()
+    cache = SharedTTLCache(3.0, clock, max_keys=8)
+    for i in range(1000):
+        cache.get("FAKE-%d" % i, lambda: {})
+    assert len(cache) == 8
+    assert len(cache._locks) <= 9           # cached keys + the one in progress
+
+
+def test_expired_entries_are_dropped_and_room_is_reused():
+    clock = Clock()
+    cache = SharedTTLCache(3.0, clock, max_keys=2)
+    cache.get("A", lambda: {"a": 1})
+    cache.get("B", lambda: {"b": 1})
+    clock.t += 3.1                          # A and B expire
+    assert cache.get("MR-001", lambda: {"m": 1}) == ({"m": 1}, False)
+    assert cache.get("MR-001", lambda: {"m": 2}) == ({"m": 1}, True)   # cached again
+    assert set(cache._data) == {"MR-001"}
+
+
+def test_full_cache_still_answers_uncached():
+    cache, calls = SharedTTLCache(3.0, Clock(), max_keys=1), []
+    cache.get("MR-001", lambda: {})
+    for _ in range(3):
+        value, hit = cache.get("OTHER", lambda: calls.append(1) or {"o": 1})
+        assert value == {"o": 1} and hit is False
+    assert len(calls) == 3
+    assert cache.get("MR-001", lambda: {"x": 1})[1] is True      # the real route stays cached

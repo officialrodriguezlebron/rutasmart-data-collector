@@ -146,14 +146,37 @@ class SharedTTLCache:
 
     Deliberately not a general caching layer: one key per route, a short TTL,
     and a per-key lock so simultaneous misses compute once.
+
+    Bounded: the key is a public path parameter, so anyone can send endless
+    made-up route ids. Expired entries and idle locks are dropped on every
+    store, and at most ``max_keys`` routes are cached at once. Past that, a
+    route is computed without caching, which is what every request cost
+    before this cache existed.
     """
 
-    def __init__(self, ttl_seconds: float, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, ttl_seconds: float, clock: Callable[[], float] = time.monotonic,
+                 max_keys: int = 64):
         self.ttl = ttl_seconds
         self.clock = clock
+        self.max_keys = max_keys
         self._data: Dict[str, Tuple[float, dict]] = {}
         self._locks: Dict[str, threading.Lock] = {}
         self._guard = threading.Lock()
+
+    def _store(self, key: str, value: dict) -> None:
+        """Drop expired entries and idle locks, then cache if there is room."""
+        now = self.clock()
+        with self._guard:
+            for k in [k for k, (exp, _) in self._data.items() if exp <= now]:
+                del self._data[k]
+            for k in [k for k, lk in self._locks.items()
+                      if k not in self._data and k != key and not lk.locked()]:
+                del self._locks[k]
+            if key in self._data or len(self._data) < self.max_keys:
+                self._data[key] = (now + self.ttl, value)
+
+    def __len__(self) -> int:
+        return len(self._data)
 
     def get(self, key: str, compute: Callable[[], dict]) -> Tuple[dict, bool]:
         """(value, hit). A TTL of 0 disables caching."""
@@ -169,11 +192,13 @@ class SharedTTLCache:
             if hit and self.clock() < hit[0]:
                 return hit[1], True
             value = compute()
-            self._data[key] = (self.clock() + self.ttl, value)
+            self._store(key, value)
             return value, False
 
     def clear(self) -> None:
-        self._data.clear()
+        with self._guard:
+            self._data.clear()
+            self._locks.clear()
 
 
 live_route_cache = SharedTTLCache(_ttl_from_env())

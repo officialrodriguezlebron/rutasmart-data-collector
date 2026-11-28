@@ -52,8 +52,10 @@ Live points are still sent one at a time, once per 3 s, through the unchanged `P
   - One shared limiter replaces five separate instances. Every limit value is unchanged.
   - GPS uploads are keyed by token user (plus `X-Device-Id`), then by device, then by IP.
   - 429 responses carry a `Retry-After` header computed from the real limiter window.
-  - Config through env: `GPS_RATE_LIMIT_ENABLED` (true), `GPS_RATE_LIMIT_PER_MINUTE` (30), `GPS_BATCH_RATE_LIMIT_PER_MINUTE` (12), `GPS_BATCH_MAX_SIZE` (100).
+  - A second, per-user ceiling is keyed by the token user alone, so sending a new `X-Device-Id` on every request doesn't escape the limit. By default it's 3× the device limit (one conductor can run up to three phones at full rate).
+  - Config through env: `GPS_RATE_LIMIT_ENABLED` (true), `GPS_RATE_LIMIT_PER_MINUTE` (30), `GPS_BATCH_RATE_LIMIT_PER_MINUTE` (12), `GPS_USER_RATE_LIMIT_PER_MINUTE` (90), `GPS_BATCH_USER_RATE_LIMIT_PER_MINUTE` (36), `GPS_BATCH_MAX_SIZE` (100).
 - **`app/public_live.py`** (new). One grouped query for the latest log of every active trip, plus a shared cache. The TTL is `PUBLIC_ROUTE_CACHE_TTL_SECONDS` (default 3; 0 turns caching off), with one computation even under simultaneous misses.
+  - The cache is bounded, because the route id is a public path parameter. Each store drops expired entries and idle locks, and at most 64 routes are cached at once. Beyond that a route is computed uncached, which is what every request cost before P0.
 - **No database schema change.**
 
 ### Frontend
@@ -80,7 +82,7 @@ Live points are still sent one at a time, once per 3 s, through the unchanged `P
 
 - **Duplicate GPS records on retry.** Not possible for batch uploads: each record is checked against stored `(trip_id, client_seq)` and against earlier records in the same batch. A concurrent race falls back to per-row commits, and the unique rule turns a second insert into `duplicate`. A reused sequence number with *different* readings returns `conflict` and is never merged silently. *Caveat:* production may not have the unique index (see concerns), so a truly simultaneous double upload is guarded only by the application-level check there.
 - **After a 429.** The client reads `Retry-After` (seconds or HTTP date, at least 1 s and at most 10 min, 60 s when missing) and makes no GPS request until then. That includes live ticks, which go straight to the queue. A later success doesn't cut the pause short.
-- **Multiple clients behind one IP.** Yes, each is limited independently for GPS. Separate users get separate buckets, and so do two devices on the same account (test-verified). The other endpoints (analytics, login) are still keyed by IP.
+- **Multiple clients behind one IP.** Yes, each is limited independently for GPS. Separate users get separate buckets, and so do two devices on the same account, up to the per-user ceiling (test-verified). The other endpoints (analytics, login) are still keyed by IP.
 
 ## Analytical equivalence
 
@@ -98,15 +100,15 @@ Live points are still sent one at a time, once per 3 s, through the unchanged `P
 
 | Suite | Before | After |
 |---|---:|---:|
-| Backend (`pytest`) | 256 | **293 passed** (+37) |
+| Backend (`pytest`) | 256 | **298 passed** (+42) |
 | Frontend (`node --test`) | 0 | **35 passed** |
 | Frontend production build | – | passes |
 | ESLint on changed files | – | no new problems. The 9 remaining were all present at HEAD. |
 
-**New backend tests (37):**
+**New backend tests (42):**
 - `test_gps_batch.py` (13): valid, invalid, partial, oversized, duplicate batch, lost response, partial failure retry, no double insert, in-batch repeat, conflict, concurrent race.
-- `test_rate_limit.py` (11): identity order, forged token, under and over the limit, 429 with Retry-After, shared IP, two devices, window reset, countdown, disable switch, fallback.
-- `test_public_live.py` (11): equivalence ×5, constant query count, TTL hit and expiry, per-route keys, TTL 0, coalescing, no DB session on a hit.
+- `test_rate_limit.py` (13): identity order, forged token, under and over the limit, 429 with Retry-After, shared IP, two devices, window reset, countdown, disable switch, fallback, per-user ceiling against device-header rotation, ceiling identity.
+- `test_public_live.py` (14): equivalence ×5, constant query count, TTL hit and expiry, per-route keys, TTL 0, coalescing, no DB session on a hit, bounded under 1,000 made-up route ids, expired entries freed, full cache still answers.
 - `test_logs_quality_filter.py` (2).
 
 **New frontend tests (35):**

@@ -1,9 +1,10 @@
 """POST /log/batch — validation, bulk insert, idempotent retries.
 
 Handler-level tests against in-memory SQLite (tests/_sqlite.py). The slowapi
-wrapper is bypassed through __wrapped__; rate limiting is covered in
+wrappers are bypassed with inspect.unwrap; rate limiting is covered in
 test_rate_limit.py.
 """
+import inspect
 from datetime import datetime
 
 import pytest
@@ -20,8 +21,8 @@ from tests._sqlite import add_trip, sqlite_db
 TRIP = "2026-11-28_TESTJEEP_MALANDAY-RECTO_batch"
 OTHER = "2026-11-28_TESTJEEP_MALANDAY-RECTO_single"
 
-batch_handler = create_gps_log_batch.__wrapped__
-single_handler = create_gps_log.__wrapped__
+batch_handler = inspect.unwrap(create_gps_log_batch)
+single_handler = inspect.unwrap(create_gps_log)
 
 
 def point(seq, trip=TRIP, **over):

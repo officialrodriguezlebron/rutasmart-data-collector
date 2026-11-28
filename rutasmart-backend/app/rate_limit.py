@@ -63,6 +63,16 @@ GPS_RATE_LIMIT_PER_MINUTE = _env_int("GPS_RATE_LIMIT_PER_MINUTE", 30)
 # The offline queue sends at most one batch at a time and waits for the answer,
 # so a draining device needs a handful of batches a minute, not dozens.
 GPS_BATCH_RATE_LIMIT_PER_MINUTE = _env_int("GPS_BATCH_RATE_LIMIT_PER_MINUTE", 12)
+# Per-user ceiling across all of a user's devices. The device buckets above
+# are keyed partly by a client-chosen header, so a signed-in user could get a
+# fresh bucket by sending a new X-Device-Id on every request. This second
+# limit is keyed by the token user alone, so rotating the header gains
+# nothing beyond it. 3x the device limit lets one conductor use up to three
+# phones at full rate.
+GPS_USER_RATE_LIMIT_PER_MINUTE = _env_int(
+    "GPS_USER_RATE_LIMIT_PER_MINUTE", 3 * GPS_RATE_LIMIT_PER_MINUTE)
+GPS_BATCH_USER_RATE_LIMIT_PER_MINUTE = _env_int(
+    "GPS_BATCH_USER_RATE_LIMIT_PER_MINUTE", 3 * GPS_BATCH_RATE_LIMIT_PER_MINUTE)
 GPS_BATCH_MAX_SIZE = _env_int("GPS_BATCH_MAX_SIZE", 100)
 GPS_RATE_LIMIT_ENABLED = _env_bool("GPS_RATE_LIMIT_ENABLED", True)
 
@@ -100,6 +110,18 @@ def gps_identity(request: Request) -> str:
     if device:
         return "device:%s" % device
     return "ip:%s" % get_remote_address(request)
+
+
+def gps_user_identity(request: Request) -> str:
+    """Bucket for the per-user ceiling: the token user, ignoring X-Device-Id.
+
+    Without a verifiable token it uses the same key as ``gps_identity``, so
+    unauthenticated callers are not given a second, separate bucket.
+    """
+    user = _bearer_user(request)
+    if user:
+        return "alluser:%s" % user
+    return gps_identity(request)
 
 
 def _retry_after_seconds(request: Request, exc: RateLimitExceeded) -> int:

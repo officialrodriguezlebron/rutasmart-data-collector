@@ -175,3 +175,30 @@ def test_handler_falls_back_to_window_length_without_stats():
     exc.detail = "12 per 1 minute"
     resp = rate_limit_exceeded_handler(request(), exc)
     assert resp.headers["Retry-After"] == "60"
+
+
+# ── per-user ceiling: rotating X-Device-Id does not reset the limit ──────────
+
+def test_rotating_device_header_hits_the_per_user_ceiling(db):
+    from app.rate_limit import GPS_BATCH_USER_RATE_LIMIT_PER_MINUTE
+    n = 0
+    for i in range(GPS_BATCH_USER_RATE_LIMIT_PER_MINUTE):
+        dev = "RS-ROT%04d" % i                 # a fresh device id on every request
+        upload(db, lambda: request(user="USR-ROT", device=dev), i + 1)
+        n += 1
+    refused = request(user="USR-ROT", device="RS-ROT9999")
+    with pytest.raises(RateLimitExceeded) as e:
+        upload(db, lambda: refused, 9999)
+    assert n == GPS_BATCH_USER_RATE_LIMIT_PER_MINUTE
+    resp = rate_limit_exceeded_handler(refused, e.value)
+    assert resp.status_code == 429 and 1 <= int(resp.headers["Retry-After"]) <= 60
+    # another user on the same IP is not affected
+    assert upload(db, lambda: request(user="USR-OTHER", device="RS-ROT9999"), 10000).received == 1
+
+
+def test_user_ceiling_identity_ignores_device_header():
+    from app.rate_limit import gps_user_identity
+    assert gps_user_identity(request(user="USR-1", device="RS-AAA001")) == \
+           gps_user_identity(request(user="USR-1", device="RS-BBB002")) == "alluser:USR-1"
+    assert gps_user_identity(request(device="RS-AAA001")) == "device:RS-AAA001"
+    assert gps_user_identity(request(ip="198.51.100.4")) == "ip:198.51.100.4"

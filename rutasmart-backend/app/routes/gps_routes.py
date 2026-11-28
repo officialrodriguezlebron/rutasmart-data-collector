@@ -11,8 +11,9 @@ from app.database import get_db
 from app.models.gps_log import GPSLog, GPSQualityEnum
 from app.models.trip import Trip, TripStatusEnum
 from app.rate_limit import (
-    GPS_BATCH_MAX_SIZE, GPS_BATCH_RATE_LIMIT_PER_MINUTE, GPS_RATE_LIMIT_PER_MINUTE,
-    gps_identity, gps_limits_disabled, limiter,
+    GPS_BATCH_MAX_SIZE, GPS_BATCH_RATE_LIMIT_PER_MINUTE, GPS_BATCH_USER_RATE_LIMIT_PER_MINUTE,
+    GPS_RATE_LIMIT_PER_MINUTE, GPS_USER_RATE_LIMIT_PER_MINUTE,
+    gps_identity, gps_limits_disabled, gps_user_identity, limiter,
 )
 from app.schemas.gps_schema import (
     GPSBatchCreate, GPSBatchItemResult, GPSBatchResponse, GPSLogCreate, GPSLogResponse,
@@ -133,6 +134,8 @@ def _same_observation(row: GPSLog, log: GPSLogCreate) -> bool:
              dependencies=[Depends(require_role("CONDUCTOR", "ADMIN"))])
 @limiter.limit("%d/minute" % GPS_RATE_LIMIT_PER_MINUTE, key_func=gps_identity,
                exempt_when=gps_limits_disabled)
+@limiter.limit("%d/minute" % GPS_USER_RATE_LIMIT_PER_MINUTE, key_func=gps_user_identity,
+               exempt_when=gps_limits_disabled)
 def create_gps_log(request: Request, log: GPSLogCreate, db: Session = Depends(get_db)):
 
     # device_id already validated by Pydantic Field(min_length=3)
@@ -238,6 +241,8 @@ def _validation_reason(e: ValidationError) -> str:
 @router.post("/batch", response_model=GPSBatchResponse,
              dependencies=[Depends(require_role("CONDUCTOR", "ADMIN"))])
 @limiter.limit("%d/minute" % GPS_BATCH_RATE_LIMIT_PER_MINUTE, key_func=gps_identity,
+               exempt_when=gps_limits_disabled)
+@limiter.limit("%d/minute" % GPS_BATCH_USER_RATE_LIMIT_PER_MINUTE, key_func=gps_user_identity,
                exempt_when=gps_limits_disabled)
 def create_gps_log_batch(request: Request, batch: GPSBatchCreate,
                          db: Session = Depends(get_db)):
