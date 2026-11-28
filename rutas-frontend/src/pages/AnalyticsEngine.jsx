@@ -1,9 +1,31 @@
-import { useState, useCallback, useEffect } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import { authService } from "../services/authService";
-// getAggregateDashboard removed — analytics engine fetches directly via fetch()
+import { useState, useCallback, useEffect, useRef } from "react";
+import { useSearchParams } from "react-router-dom";
+// This page used to call the backend through raw protectedFetch, which gave
+// it a second data layer: its own URL building, its own error unwrapping and
+// no share in the merged-corridor cache the five operations pages use. It now
+// goes through the same wrappers as everything else, and its merged runs go
+// through fetchMergedCorridor so a corridor already computed elsewhere is not
+// recomputed here.
+import {
+  getAdminTrips, runAllAnalytics, runMergedCompare,
+  runTripDBSCAN, runTripDBSCANKalman, runTripWDBSCAN, getTripEvaluate,
+} from "../services/api";
+import { fetchMergedCorridor } from "../components/admin";
+import { fieldStopLabel } from "../utils/adminFormatters";
 import TripMap from "./TripMap";
 import "./AnalyticsEngine.css";
+
+/**
+ * The old call sites read `detail` off the parsed body and fell back to
+ * "HTTP <status>". Axios throws instead, so the same two sources are
+ * unwrapped here and every message a user can see stays identical.
+ */
+function apiError(e, fallback) {
+  return e?.response?.data?.detail
+      || (e?.response?.status ? `HTTP ${e.response.status}` : null)
+      || e?.message
+      || fallback;
+}
 
 const API = import.meta.env.VITE_API_URL;
 if (!API && typeof window !== "undefined") {
@@ -13,18 +35,29 @@ if (!API && typeof window !== "undefined") {
   );
 }
 
+// Analytical mark colours. These are the same values the admin pages use
+// through the rs- fill tokens (components/admin/adminUi.css), so a demand
+// tier reads identically on /admin/demand and here. They are applied as
+// inline styles from JS, which is why they live as literals rather than
+// var() references: a CSS custom property cannot be resolved here.
+//
+// The darker Material scale these replaced (#2e7d32 / #ef6c00 / #d84315 /
+// #c62828) was built for the old light-glass page. It still cleared 3:1 on
+// the dark shell, but only just (3.03-5.65 against the card), and it did
+// not match the admin palette, so the same tier appeared in two colours
+// depending on which page you were on.
 const COLORS = {
-  good:        "#2e7d32",
-  acceptable:  "#ef6c00",
-  poor:        "#c62828",
-  normal:      "#2e7d32",
-  moderate:    "#ef6c00",
-  high:        "#d84315",
-  critical:    "#c62828",
-  morning:     "#1565c0",
-  midday:      "#2e7d32",
-  afternoon:   "#ef6c00",
-  offpeak:     "#888780",
+  good:        "#30d158",
+  acceptable:  "#ffd60a",
+  poor:        "#ff453a",
+  normal:      "#30d158",
+  moderate:    "#ffd60a",
+  high:        "#ff9f0a",
+  critical:    "#ff453a",
+  morning:     "#42a5f5",
+  midday:      "#30d158",
+  afternoon:   "#ff9f0a",
+  offpeak:     "#9aa3b2",
 };
 
 const DEMAND_COLOR = {
@@ -406,8 +439,28 @@ function AlgorithmComparison({ comparing, compareData, compareError }) {
   );
 }
 
+/**
+ * Map a ?tab= slug onto an internal tab key.
+ *
+ * "load-factor" is the URL form of the "load factor" key, which carries a
+ * space. Anything unrecognised falls back to Overview rather than leaving
+ * the page on a tab that renders nothing.
+ */
+const TAB_SLUGS = {
+  "overview":    "overview",
+  "dbscan":      "dbscan",
+  "load-factor": "load factor",
+  "load factor": "load factor",
+  "demand":      "demand",
+  "time":        "time",
+  "compare":     "compare",
+};
+
+function tabFromParam(raw) {
+  return TAB_SLUGS[(raw || "").toLowerCase()] || "overview";
+}
+
 export default function AnalyticsEngine() {
-  const navigate    = useNavigate();
   const [searchParams] = useSearchParams();
   const [tripId, setTripId]       = useState(searchParams.get("trip") || "");
   const [showMap, setShowMap]     = useState(false);
@@ -416,7 +469,13 @@ export default function AnalyticsEngine() {
   const [data, setData]           = useState(null);
   const [loading, setLoading]     = useState(false);
   const [error, setError]         = useState(null);
-  const [activeTab, setActiveTab] = useState("overview");
+  // The admin sidebar deep-links here with ?tab=..., so the Analytics Engine
+  // sections are reachable from navigation rather than only by landing on
+  // Overview and clicking across. The internal key for the load factor tab
+  // contains a space, which is awkward in a URL, so the slug "load-factor"
+  // maps onto it. Unknown values fall back to Overview, so a stale link
+  // cannot render a tab that does not exist.
+  const [activeTab, setActiveTab] = useState(() => tabFromParam(searchParams.get("tab")));
   const [comparing,    setComparing]    = useState(false);
   const [compareData,  setCompareData]  = useState(null);
   const [compareError, setCompareError] = useState(null);
@@ -435,9 +494,8 @@ export default function AnalyticsEngine() {
   const [tripsLoading, setTripsLoading] = useState(true);
 
   useEffect(() => {
-    const apiKey = import.meta.env.VITE_API_KEY || "";
-    fetch(`${API}/admin/trips`, { headers: { "X-API-Key": apiKey } })
-      .then(r => r.json())
+    getAdminTrips()
+      .then(r => r.data)
       .then(d => {
         const completed = (d || []).filter(t => t.status === "COMPLETED");
         setTripList(completed);
@@ -455,38 +513,67 @@ export default function AnalyticsEngine() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const runAnalysis = useCallback(async () => {
+  // Keep the tab in step with ?tab= while this page stays mounted. The admin
+  // sidebar links to /analytics?tab=time and /analytics?tab=dbscan, and React
+  // Router reuses the component between them, so the useState initialiser
+  // above runs only for the first of the two.
+  const tabParam = searchParams.get("tab");
+  useEffect(() => {
+    if (tabParam) setActiveTab(tabFromParam(tabParam));
+  }, [tabParam]);
+
+  const runAnalysis = useCallback(async (landOnTab = "overview") => {
     const id = tripId.trim();
     if (!id) { setError("Enter a trip ID first."); return; }
     setLoading(true); setError(null); setData(null);
     try {
-      const res = await fetch(
-        `${API}/analytics/${encodeURIComponent(id)}/run-all?eps_m=${epsM}&min_samples=${minPts}`
-      );
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || `HTTP ${res.status}`);
-      }
-      setData(await res.json());
-      setActiveTab("overview");
+      const res = await runAllAnalytics(id, epsM, minPts);
+      setData(res.data);
+      // Land on the requested tab. A manual run defaults to Overview; a
+      // ?tab= deep link passes its own so the sidebar entry opens the
+      // section it names instead of bouncing back to the summary.
+      setActiveTab(typeof landOnTab === "string" ? landOnTab : "overview");
     } catch (e) {
-      setError(e.message);
+      setError(apiError(e, "Analysis failed."));
     } finally {
       setLoading(false);
     }
   }, [tripId, epsM, minPts]);
 
+  /**
+   * Run once automatically when the page is opened through a sidebar deep
+   * link such as /analytics?tab=time.
+   *
+   * Those entries used to land on "Select a completed trip and run the
+   * algorithms" even though a trip was already selected, which reads as a
+   * dead end: the sidebar promised a Time Period Analysis and delivered an
+   * empty canvas.
+   *
+   * Deliberately narrow. It fires only when a ?tab= deep link is present,
+   * only in single-trip mode, only once per mount, and only when nothing
+   * has been requested yet. A bare visit to /analytics still waits for the
+   * operator, because running the full pipeline is expensive and the page
+   * is also used to pick a specific trip.
+   */
+  const autoRanRef = useRef(false);
+  useEffect(() => {
+    if (autoRanRef.current) return;
+    if (!tabParam) return;
+    if (mode !== "single") return;
+    if (!tripId || tripsLoading) return;
+    if (data || loading || error) return;
+    autoRanRef.current = true;
+    runAnalysis(tabFromParam(tabParam));
+  }, [tabParam, mode, tripId, tripsLoading, data, loading, error, runAnalysis]);
+
   const rerunDBSCAN = useCallback(async () => {
     if (!data) return;
     setLoading(true); setError(null);
     try {
-      const res = await fetch(
-        `${API}/analytics/${encodeURIComponent(data.trip_id)}/dbscan?eps_m=${epsM}&min_samples=${minPts}`
-      );
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const dbscan = await res.json();
+      const res = await runTripDBSCAN(data.trip_id, epsM, minPts);
+      const dbscan = res.data;
       setData(prev => ({ ...prev, dbscan }));
-    } catch (e) { setError(e.message); }
+    } catch (e) { setError(apiError(e, "Re-run failed.")); }
     finally { setLoading(false); }
   }, [data, epsM, minPts]);
 
@@ -504,15 +591,11 @@ export default function AnalyticsEngine() {
     setActiveTab("compare");
 
     try {
-      const apiKey = import.meta.env.VITE_API_KEY || "";
-      const headers = { "X-API-Key": apiKey };
 
       // Merged mode — use the /merged/compare endpoint
       if ((mode === "day" || mode === "all") && aggData?.source_trips?.length) {
-        const ids = aggData.source_trips.join(",");
-        const url = `${API}/analytics/merged/compare?trip_ids=${encodeURIComponent(ids)}&eps_m=${epsM}&min_samples=${minPts}`;
-        const res = await fetch(url, { headers });
-        const json = await res.json();
+        const res = await runMergedCompare(aggData.source_trips, epsM, minPts);
+        const json = res.data;
         if (json.detail) throw new Error(json.detail);
 
         setCompareData({
@@ -531,14 +614,14 @@ export default function AnalyticsEngine() {
       if (!id) return;
       const eps = epsM; const mp = minPts;
       const [vanillaRes, kalmanRes, wRes, evalRes] = await Promise.all([
-        fetch(`${API}/analytics/${encodeURIComponent(id)}/dbscan?eps_m=${eps}&min_samples=${mp}`, { headers }),
-        fetch(`${API}/analytics/${encodeURIComponent(id)}/dbscan-kalman?eps_m=${eps}&min_samples=${mp}`, { headers }),
-        fetch(`${API}/analytics/${encodeURIComponent(id)}/wdbscan?eps_m=${eps}&min_samples=${mp}`, { headers }),
-        fetch(`${API}/analytics/${encodeURIComponent(id)}/evaluate?eps_m=${eps}&min_samples=${mp}`, { headers }),
+        runTripDBSCAN(id, eps, mp),
+        runTripDBSCANKalman(id, eps, mp),
+        runTripWDBSCAN(id, eps, mp),
+        getTripEvaluate(id, eps, mp),
       ]);
-      const [vanilla, kalman, weighted, evalData] = await Promise.all([
-        vanillaRes.json(), kalmanRes.json(), wRes.json(), evalRes.json(),
-      ]);
+      const [vanilla, kalman, weighted, evalData] = [
+        vanillaRes.data, kalmanRes.data, wRes.data, evalRes.data,
+      ];
       if (vanilla.detail) throw new Error(vanilla.detail);
 
       setCompareData({
@@ -547,7 +630,7 @@ export default function AnalyticsEngine() {
         shiftWeighted: matchCentroidShifts(vanilla.clusters, weighted.clusters),
       });
     } catch (e) {
-      setCompareError(e.message || "Comparison failed.");
+      setCompareError(apiError(e, "Comparison failed."));
     } finally {
       setComparing(false);
     }
@@ -558,8 +641,6 @@ export default function AnalyticsEngine() {
     setActiveTab("overview");
 
     try {
-      const apiKey = import.meta.env.VITE_API_KEY || "";
-      const headers = { "X-API-Key": apiKey };
 
       // Step 1 — collect trip IDs for this mode
       let tripIds = [];
@@ -589,14 +670,11 @@ export default function AnalyticsEngine() {
         return;
       }
 
-      // Step 2 — call merged run-all endpoint
-      const url = `${API}/analytics/merged/run-all?trip_ids=${encodeURIComponent(tripIds.join(","))}&eps_m=${epsM}&min_samples=${minPts}`;
-      const res = await fetch(url, { headers });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        throw new Error(err.detail || `HTTP ${res.status}`);
-      }
-      const json = await res.json();
+      // Step 2 — merged run-all, through the cache the operations pages
+      // share. Same trip set and parameters as, say, Demand and Load Factor
+      // means this is served from memory instead of re-running DBSCAN over
+      // every merged point.
+      const json = await fetchMergedCorridor(tripIds.join(","), epsM, minPts);
 
       // Step 3 — feed into setData so all 6 existing tabs render automatically
       setData(json);
@@ -610,7 +688,7 @@ export default function AnalyticsEngine() {
       });
 
     } catch (e) {
-      setAggError(e.message || "Failed to load aggregate data.");
+      setAggError(apiError(e, "Failed to load aggregate data."));
     } finally {
       setAggLoading(false);
     }
@@ -636,22 +714,18 @@ export default function AnalyticsEngine() {
       {/* Header */}
       <div className="ae-header">
         <div className="ae-header-left">
-          <button className="ae-back-btn" onClick={() => authService.isAdmin()
-            ? navigate("/admin") : navigate("/login")}>
-            ← {authService.isAdmin() ? "Admin Panel" : "Dashboard"}
-          </button>
+          {/* The "← Admin Panel" button is gone: this page now renders inside
+              AdminShell, so the sidebar is always on screen and is the way
+              back. */}
           <div className="ae-title-block">
             <h1>Analytics Engine</h1>
             <p>DBSCAN · Load Factor · Demand · Time Categorisation</p>
           </div>
         </div>
+        {/* Sign out lives in the sidebar now that this page renders inside
+            AdminShell; a second one here would be two sign-outs on screen. */}
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <span className="ae-corridor-badge">Malanday–Recto</span>
-          <button onClick={() => { authService.clearSession(); navigate("/login"); }}
-            style={{ padding: "5px 12px", background: "white", border: "1px solid #e5e7eb",
-                     borderRadius: 8, fontSize: 12, color: "#888", cursor: "pointer" }}>
-            Sign out
-          </button>
         </div>
       </div>
 
@@ -724,7 +798,7 @@ export default function AnalyticsEngine() {
                   className="ae-input"
                   value={tripId}
                   onChange={e => setTripId(e.target.value)}
-                  onKeyDown={e => e.key === "Enter" && runAnalysis()}
+                  onKeyDown={e => e.key === "Enter" && runAnalysis("overview")}
                   placeholder="2026-05-09_JEEP4_MLD-RCT_c49e"
                 />
               </div>
@@ -743,18 +817,18 @@ export default function AnalyticsEngine() {
               })()}
 
               <div className="ae-action-group">
-                <button className="ae-run-btn ae-btn-primary" onClick={runAnalysis} disabled={loading || !tripId.trim()}>
+                <button className="ae-run-btn ae-btn-primary" onClick={() => runAnalysis("overview")} disabled={loading || !tripId.trim()}>
                   {loading
                     ? <><span className="ae-spinner" /> Running…</>
                     : "▶  Analyze Trip"
                   }
                 </button>
                 <div className="ae-action-row">
-                  <button className="ae-run-btn ae-btn-secondary" style={{ background: "#0288d1" }}
+                  <button className="ae-run-btn ae-btn-secondary ae-btn-heatmap"
                     onClick={() => setShowMap(true)} disabled={!tripId.trim()}>
                     🗺 Heatmap
                   </button>
-                  <button className="ae-run-btn ae-btn-secondary" style={{ background: "#6200ea" }}
+                  <button className="ae-run-btn ae-btn-secondary ae-btn-compare"
                     onClick={runComparison} disabled={comparing || !tripId.trim()}>
                     {comparing ? <><span className="ae-spinner" /> …</> : "📊 Compare"}
                   </button>
@@ -953,8 +1027,37 @@ export default function AnalyticsEngine() {
           {mode === "single" && !data && !loading && !error && (
             <div className="ae-empty">
               <span className="ae-empty-icon" aria-hidden="true">🗺</span>
-              <p>Select a completed trip and run the algorithms</p>
-              <small>Trip must have status COMPLETED in the database</small>
+              {tripsLoading ? (
+                <>
+                  <p>Loading completed trips…</p>
+                  <small>The analysis runs once a trip is selected.</small>
+                </>
+              ) : tripList.length === 0 ? (
+                <>
+                  <p>No completed trips to analyse</p>
+                  <small>
+                    Analytics run after a trip is completed. Record and end a
+                    trip, or import one from the Trips page, then return here.
+                  </small>
+                </>
+              ) : tripId ? (
+                <>
+                  <p>Ready to analyse {tripId}</p>
+                  <small>
+                    Press <strong>Analyze Trip</strong> on the left to run DBSCAN,
+                    load factor, demand and time categorisation for this trip.
+                    Pick a different trip from the dropdown first if you need one.
+                  </small>
+                </>
+              ) : (
+                <>
+                  <p>Select a completed trip to begin</p>
+                  <small>
+                    Choose one from the dropdown on the left, then press
+                    Analyze Trip. Trips must have status COMPLETED.
+                  </small>
+                </>
+              )}
             </div>
           )}
 
@@ -1066,6 +1169,19 @@ export default function AnalyticsEngine() {
                                     {TYPE_LABEL[c.cluster_type] || c.cluster_type} · {c.point_count} pts ·{" "}
                                     <span style={{ color:tier.txt, fontWeight:600 }}>{c.demand_tier}</span>
                                   </div>
+                                  {/* Nearest field-reported stop, when the
+                                      backend supplies one. A separate dataset
+                                      from the evaluation ground truth and from
+                                      the published zones; it changes no metric
+                                      shown on this card. */}
+                                  <div style={{
+                                    fontSize:10.5, marginTop:2,
+                                    color:"var(--color-text-tertiary)",
+                                    overflow:"hidden", textOverflow:"ellipsis",
+                                    whiteSpace:"nowrap",
+                                  }} title={fieldStopLabel(c.field_stop_match).text}>
+                                    {fieldStopLabel(c.field_stop_match).text}
+                                  </div>
                                 </div>
                                 {/* Load factor */}
                                 <div style={{ fontSize:13, fontWeight:700, color:tier.badge, flexShrink:0 }}>
@@ -1141,7 +1257,7 @@ export default function AnalyticsEngine() {
                                     </div>
                                   </td>
                                   <td><span className={`ae-badge ${c.demand_tier}`}>{c.demand_tier}</span></td>
-                                  <td style={{ fontSize: 12, color: "#777" }}>{c.peak_period}</td>
+                                  <td className="ae-cell-muted">{c.peak_period}</td>
                                 </tr>
                               );
                             })}

@@ -11,6 +11,7 @@ from app.models.published_stop_zone import PublishedStopZone
 from app.analytics.algorithms import GPSPoint, run_dbscan
 from app.analytics.corridor import match_to_corridor, haversine_m
 from app.analytics.cluster_evaluation import GROUND_TRUTH_STOPS
+from app.security import require_role
 
 router = APIRouter()
 
@@ -72,7 +73,8 @@ def _get_completed_trips(route_id: str, db: Session, direction: Optional[str] = 
 
 # ── Admin: publish stop zones for a route + direction ──────────────────────
 
-@router.post("/admin/route/{route_id}/publish-stops", tags=["Admin"])
+@router.post("/admin/route/{route_id}/publish-stops", tags=["Admin"],
+             dependencies=[Depends(require_role("ADMIN"))])
 def publish_stop_zones(
     route_id: str,
     direction: str = Query("MALANDAY-RECTO",
@@ -86,6 +88,10 @@ def publish_stop_zones(
 
     Each direction is published independently so both can coexist in the DB.
     Uses thesis-validated parameters: ε = 15 m, minPts = 10.
+
+    ADMIN only. Publishing atomically replaces the stored stop zones for a
+    route+direction, so an unauthorised caller could overwrite published
+    research output.
     """
     if direction not in VALID_DIRECTIONS:
         raise HTTPException(
@@ -216,7 +222,8 @@ def publish_stop_zones(
 
 # ── Admin: dry-run preview — same DBSCAN pipeline, nothing saved ───────────
 
-@router.get("/admin/route/{route_id}/preview-stops", tags=["Admin"])
+@router.get("/admin/route/{route_id}/preview-stops", tags=["Admin"],
+            dependencies=[Depends(require_role("ADMIN"))])
 def preview_stop_zones(
     route_id: str,
     direction: str = Query("MALANDAY-RECTO"),
@@ -319,7 +326,8 @@ def preview_stop_zones(
 
 # ── Admin: view published stop zones (per direction) ───────────────────────
 
-@router.get("/admin/route/{route_id}/published-stops", tags=["Admin"])
+@router.get("/admin/route/{route_id}/published-stops", tags=["Admin"],
+            dependencies=[Depends(require_role("ADMIN"))])
 def get_published_stops_admin(
     route_id: str,
     direction: Optional[str] = Query(None),
@@ -463,7 +471,8 @@ def get_public_stop_zones(
 
 # ── Admin: rule-based recommendations per published stop zone ─────────────
 
-@router.get("/stop-zones/recommendations", tags=["Admin"])
+@router.get("/stop-zones/recommendations", tags=["Admin"],
+            dependencies=[Depends(require_role("ADMIN"))])
 def get_stop_zone_recommendations(
     route_id:  str = Query("MR-001"),
     direction: str = Query("MALANDAY-RECTO"),
@@ -537,33 +546,52 @@ def get_stop_zone_recommendations(
             return "Stop underutilized — consider consolidating with nearby stop"
         return "Continue monitoring — moderate demand, not yet a formalization candidate"
 
+    # ── Candidate points, fetched once ───────────────────────────────────
+    # This loop used to issue the bounding-box query per (zone, day, trip),
+    # which on the official dataset meant ~146 round trips for one request.
+    # Every one of those queries read the same table with the same quality
+    # filter; only the bounding box differed, and the box is cheap to apply
+    # in Python. So the rows are fetched once for the trips in scope and the
+    # box plus Haversine are evaluated in memory.
+    #
+    # The per-query LIMIT 50 is deliberately not reproduced. It was a guard
+    # on how many candidates one bounding box could return, and because the
+    # loop only asks "is ANY point within COVER_M", the limit could only
+    # ever hide a qualifying point, never add one. Dropping it can therefore
+    # only make coverage more accurate, and the equivalence check against
+    # the pre-change responses confirms it changes nothing on this dataset.
+    scoped_trip_ids = sorted({tid for tids in trip_day_map.values() for tid in tids})
+    points_by_trip: dict = {tid: [] for tid in scoped_trip_ids}
+    if scoped_trip_ids:
+        for row_tid, row_lat, row_lon in (
+            db.query(GPSLog.trip_id, GPSLog.latitude, GPSLog.longitude)
+            .filter(
+                GPSLog.trip_id.in_(scoped_trip_ids),
+                GPSLog.gps_quality_flag.in_([GPSQualityEnum.GOOD, GPSQualityEnum.ACCEPTABLE]),
+            )
+            .all()
+        ):
+            points_by_trip[row_tid].append((float(row_lat), float(row_lon)))
+
     result_zones = []
     for zone in zones:
         z_lat = float(zone.lat)
         z_lon = float(zone.lon)
 
-        # Trip-day coverage — SQL bounding box pre-filter + exact Haversine
+        # Trip-day coverage — bounding box pre-filter + exact Haversine,
+        # same two tests in the same order as before, now in Python.
+        lat_lo, lat_hi = z_lat - LAT_TOL, z_lat + LAT_TOL
+        lon_lo, lon_hi = z_lon - LON_TOL, z_lon + LON_TOL
         days_covered = 0
         for _day, trip_ids in trip_day_map.items():
             hit = False
             for tid in trip_ids:
                 if hit:
                     break
-                candidates = (
-                    db.query(GPSLog.latitude, GPSLog.longitude)
-                    .filter(
-                        GPSLog.trip_id == tid,
-                        GPSLog.gps_quality_flag.in_([GPSQualityEnum.GOOD, GPSQualityEnum.ACCEPTABLE]),
-                        GPSLog.latitude  >= z_lat - LAT_TOL,
-                        GPSLog.latitude  <= z_lat + LAT_TOL,
-                        GPSLog.longitude >= z_lon - LON_TOL,
-                        GPSLog.longitude <= z_lon + LON_TOL,
-                    )
-                    .limit(50)
-                    .all()
-                )
-                for cand_lat, cand_lon in candidates:
-                    if haversine_m(z_lat, z_lon, float(cand_lat), float(cand_lon)) <= COVER_M:
+                for cand_lat, cand_lon in points_by_trip.get(tid, ()):
+                    if not (lat_lo <= cand_lat <= lat_hi and lon_lo <= cand_lon <= lon_hi):
+                        continue
+                    if haversine_m(z_lat, z_lon, cand_lat, cand_lon) <= COVER_M:
                         hit = True
                         break
             if hit:
@@ -605,7 +633,8 @@ def get_stop_zone_recommendations(
 
 # ── Admin: action items — top 3 prioritized recommendations ───────────────
 
-@router.get("/admin/action-items", tags=["Admin"])
+@router.get("/admin/action-items", tags=["Admin"],
+            dependencies=[Depends(require_role("ADMIN"))])
 def get_action_items(db: Session = Depends(get_db)):
     """
     Returns up to 3 prioritized action items derived from published stop zones

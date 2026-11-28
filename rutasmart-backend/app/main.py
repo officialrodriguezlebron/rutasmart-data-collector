@@ -6,7 +6,7 @@ from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from sqlalchemy.orm import Session
 from datetime import datetime
-import os, csv, io, uuid, logging, time
+import os, csv, io, uuid, logging, secrets, time
 
 from app.database import engine, Base, get_db
 from app.models.trip import Trip, TripStatusEnum
@@ -20,6 +20,7 @@ from app.routes.gps_routes import router as gps_router
 from app.routes.analytics_routes import router as analytics_router
 from app.analytics.ml_optimized_dbscan import router as ml_router
 from app.routes.ml_random_forest import router as rf_router
+from app.security import require_role
 
 logging.basicConfig(
     level=logging.INFO,
@@ -47,32 +48,86 @@ FRONTEND_URL = os.getenv("FRONTEND_URL", "")
 if FRONTEND_URL and FRONTEND_URL not in ALLOWED_ORIGINS:
     ALLOWED_ORIGINS.append(FRONTEND_URL)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
-)
-
 API_KEY = os.getenv("RUTASMART_API_KEY", "")
+
+# Paths that stay reachable without an API key:
+#   "/"                          — liveness/health probe (platform healthcheck
+#                                  and the frontend useBackendHealth hook)
+#   /docs, /redoc, /openapi.json — interactive API documentation
 EXEMPT_PATHS = {"/", "/docs", "/openapi.json", "/redoc"}
+
+# Prefixes that stay reachable without an API key.
+# The passenger-facing dashboard at /route/{id} is anonymous by design and
+# calls these endpoints with no credentials of any kind. They were previously
+# subject to the API-key check, so configuring RUTASMART_API_KEY — i.e. any
+# real deployment — returned 401 to every passenger. The failure is invisible
+# locally because the key is unset there.
+EXEMPT_PREFIXES = ("/public/",)
+
+
+def _api_key_required(request: Request) -> bool:
+    """Whether this request must carry a valid X-API-Key header.
+
+    Exempt from the check:
+      * No key configured — local development runs open by design.
+      * CORS preflight. A browser never attaches custom headers to the
+        OPTIONS preflight, so enforcing the key here would reject every
+        cross-origin POST/DELETE before the real request is ever sent.
+      * Health probe and documentation paths (EXEMPT_PATHS).
+      * Anonymous public endpoints (EXEMPT_PREFIXES).
+    """
+    if not API_KEY:
+        return False
+    if request.method == "OPTIONS":
+        return False
+    path = request.url.path
+    if path in EXEMPT_PATHS:
+        return False
+    if path.startswith(EXEMPT_PREFIXES):
+        return False
+    return True
 
 
 @app.middleware("http")
 async def request_logger_and_api_key(request: Request, call_next):
     start = time.perf_counter()
-    if API_KEY and request.url.path not in EXEMPT_PATHS:
+    if _api_key_required(request):
         client_key = request.headers.get("X-API-Key", "")
-        if client_key != API_KEY:
+        # compare_digest on bytes: constant-time, and tolerant of non-ASCII
+        # header values that would make a str comparison raise.
+        if not secrets.compare_digest(client_key.encode("utf-8"),
+                                      API_KEY.encode("utf-8")):
             logger.warning("Rejected request — invalid API key | path=%s ip=%s",
                            request.url.path, request.client.host if request.client else "?")
-            raise HTTPException(status_code=401, detail="Missing or invalid API key.")
+            # Returned, not raised. An HTTPException raised inside
+            # BaseHTTPMiddleware bypasses FastAPI's exception handlers and
+            # surfaces to the client as a 500; returning the response here
+            # produces a true 401.
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Missing or invalid API key."},
+            )
     response = await call_next(request)
     elapsed_ms = (time.perf_counter() - start) * 1000
     logger.info("%s %s → %d  (%.1fms)",
                 request.method, request.url.path, response.status_code, elapsed_ms)
     return response
+
+
+# ── CORS — registered LAST so that it is the OUTERMOST middleware ────────────
+# Starlette applies user middleware in reverse registration order, so whatever
+# is added last wraps everything added before it. Registering CORS after the
+# API-key middleware guarantees that a 401 raised by that middleware still
+# travels back out through CORSMiddleware and carries the
+# Access-Control-Allow-Origin header. With the opposite ordering the browser
+# cannot read the response and reports an opaque network error instead of 401.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=ALLOWED_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
 
 
 @app.exception_handler(Exception)
@@ -84,8 +139,40 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
     )
 
 
-Base.metadata.create_all(bind=engine)
-logger.info("RutaSmart backend starting up — tables verified")
+# ── Schema creation, gated ───────────────────────────────────────────────────
+# This used to be a bare Base.metadata.create_all(bind=engine) that ran on
+# every import, including every production boot. Against a fully provisioned
+# database that is only a catalog inspection, but it is still DDL issued
+# automatically against whatever DATABASE_URL happens to point at, with no
+# opt-in and no way to stop it short of editing this file.
+#
+# The rules now:
+#   * ENV=production  -> never, regardless of anything else.
+#   * otherwise       -> only when ALLOW_SCHEMA_CREATE is explicitly truthy.
+#
+# Default is OFF, so a misconfigured or forgotten variable means no DDL
+# rather than silent schema creation. This creates tables only; it is not a
+# migration tool and does not alter or drop anything that already exists.
+_ENV = os.getenv("ENV", "development").lower()
+_ALLOW_SCHEMA_CREATE = os.getenv("ALLOW_SCHEMA_CREATE", "").strip().lower() in (
+    "1", "true", "yes", "on",
+)
+
+if _ENV == "production":
+    logger.info(
+        "RutaSmart backend starting up — schema creation skipped (ENV=production)"
+    )
+elif _ALLOW_SCHEMA_CREATE:
+    Base.metadata.create_all(bind=engine)
+    logger.info(
+        "RutaSmart backend starting up — tables verified "
+        "(ALLOW_SCHEMA_CREATE enabled, ENV=%s)", _ENV
+    )
+else:
+    logger.info(
+        "RutaSmart backend starting up — schema creation skipped "
+        "(ALLOW_SCHEMA_CREATE not set, ENV=%s)", _ENV
+    )
 
 app.include_router(auth_router)
 app.include_router(trip_router)
@@ -204,7 +291,8 @@ TIER_DISPLAY = {
 }
 
 
-@app.get("/admin/trips", tags=["Admin"])
+@app.get("/admin/trips", tags=["Admin"],
+         dependencies=[Depends(require_role("ADMIN"))])
 def get_all_trips(db: Session = Depends(get_db)):
     """Latest 100 trips for the admin dashboard."""
     trips = db.query(Trip).order_by(Trip.start_time.desc()).limit(100).all()
@@ -223,7 +311,8 @@ def get_all_trips(db: Session = Depends(get_db)):
     ]
 
 
-@app.get("/admin/stats", tags=["Admin"])
+@app.get("/admin/stats", tags=["Admin"],
+         dependencies=[Depends(require_role("ADMIN"))])
 def get_system_stats(db: Session = Depends(get_db)):
     """Overview metrics for admin dashboard."""
     from sqlalchemy import func as sqlfunc
@@ -289,9 +378,15 @@ def get_system_stats(db: Session = Depends(get_db)):
     }
 
 
-@app.delete("/admin/trip/{trip_id}", tags=["Admin"])
+@app.delete("/admin/trip/{trip_id}", tags=["Admin"],
+            dependencies=[Depends(require_role("ADMIN"))])
 def delete_trip(trip_id: str, db: Session = Depends(get_db)):
-    """Hard-delete a trip and ALL its GPS logs."""
+    """Hard-delete a trip and ALL its GPS logs.
+
+    ADMIN only. This destroys a trip and every GPS log attached to it — the
+    thesis dataset — and there is no undo, so it is the first endpoint
+    enforcement was applied to.
+    """
     trip = db.query(Trip).filter(Trip.trip_id == trip_id).first()
     if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
@@ -308,9 +403,14 @@ def delete_trip(trip_id: str, db: Session = Depends(get_db)):
     }
 
 
-@app.post("/admin/import", tags=["Admin"])
+@app.post("/admin/import", tags=["Admin"],
+          dependencies=[Depends(require_role("ADMIN"))])
 async def import_trip_csv(file: UploadFile = File(...), db: Session = Depends(get_db)):
-    """Import a trip and its GPS logs from a CSV file."""
+    """Import a trip and its GPS logs from a CSV file.
+
+    ADMIN only. This inserts rows directly into trips and gps_logs, so an
+    unauthenticated caller could otherwise fabricate research data.
+    """
     if not file.filename.endswith(".csv"):
         raise HTTPException(status_code=400, detail="File must be a CSV")
 
@@ -440,7 +540,8 @@ async def import_trip_csv(file: UploadFile = File(...), db: Session = Depends(ge
     }
 
 
-@app.get("/admin/aggregate", tags=["Admin"])
+@app.get("/admin/aggregate", tags=["Admin"],
+         dependencies=[Depends(require_role("ADMIN"))])
 def get_aggregate_dashboard(date: str = None, db: Session = Depends(get_db)):
     """Aggregate analytics across completed trips — single SQL aggregation, no ORM row scan."""
     from datetime import timedelta, date as dt_date, datetime
@@ -562,9 +663,23 @@ def get_aggregate_dashboard(date: str = None, db: Session = Depends(get_db)):
     }
 
 
-@app.post("/admin/clean-stale-trips", tags=["Admin"])
+@app.post("/admin/clean-stale-trips", tags=["Admin"],
+          dependencies=[Depends(require_role("ADMIN"))])
 def clean_stale_trips(hours: int = 8, db: Session = Depends(get_db)):
-    """Auto-end any ACTIVE trip whose start_time is older than hours."""
+    """Auto-end any ACTIVE trip whose start_time is older than hours.
+
+    ADMIN only. This is an administrative cleanup operation: it mutates trip
+    status, flipping ACTIVE rows to COMPLETED and stamping end_time, which
+    changes what the public dashboard reports and what the analytics
+    aggregate over.
+
+    An earlier audit note claimed the conductor Recording page calls this and
+    that the dependency therefore had to admit CONDUCTOR. That was wrong —
+    the only mention of the path in the frontend is inside a console warning
+    string, and it is not exported from api.js or called anywhere. Nothing in
+    the conductor workflow reaches this endpoint, so it is scoped to ADMIN
+    like the rest of /admin/*.
+    """
     from datetime import timedelta
     cutoff = datetime.utcnow() - timedelta(hours=hours)
 

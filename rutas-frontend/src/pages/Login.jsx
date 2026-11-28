@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { loginAdmin, loginConductor } from "../services/api";
+import { loginAdmin, loginConductor, resetSessionExpiryLatch } from "../services/api";
 import { authService } from "../services/authService";
 import "./Login.css";
 
@@ -9,6 +9,11 @@ export default function Login() {
   const [role, setRole]         = useState("CONDUCTOR");
   const [loading, setLoading]   = useState(false);
   const [error, setError]       = useState(null);
+
+  // Why the user is here: a legacy session purged at startup, or a 401 on a
+  // protected request. Read once via a lazy initializer rather than an effect,
+  // and consumed in the process so it shows a single time.
+  const [notice] = useState(() => authService.takeSessionNotice());
 
   // Admin fields
   const [email, setEmail]       = useState("");
@@ -30,6 +35,7 @@ export default function Login() {
         res = await loginAdmin({ email, password });
       }
       authService.setSession(res.data);
+      resetSessionExpiryLatch();   // a future expiry must be handled again
       navigate(authService.getHomeRoute(), { replace: true });
     } catch (err) {
       setError(
@@ -81,7 +87,7 @@ export default function Login() {
                   type="email"
                   value={email}
                   onChange={e => setEmail(e.target.value)}
-                  placeholder="admin@rutasmart.ph"
+                  placeholder="you@example.com"
                   required
                   autoComplete="username"
                 />
@@ -106,7 +112,7 @@ export default function Login() {
                   type="text"
                   value={empId}
                   onChange={e => setEmpId(e.target.value)}
-                  placeholder="CDR-2024-042"
+                  placeholder="CDR-0000-000"
                   required
                   autoComplete="username"
                 />
@@ -128,6 +134,15 @@ export default function Login() {
                 Works offline · PWA mobile
               </div>
             </>
+          )}
+
+          {notice && !error && (
+            <div className="login-error" role="status"
+                 style={{ background: "rgba(255,159,10,0.10)",
+                          borderColor: "rgba(255,159,10,0.35)",
+                          color: "#8a5200" }}>
+              {notice}
+            </div>
           )}
 
           {error && (
