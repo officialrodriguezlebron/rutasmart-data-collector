@@ -1,6 +1,6 @@
 from pydantic import BaseModel, Field
 from datetime import datetime
-from typing import Optional
+from typing import Any, List, Literal, Optional
 
 
 class GPSLogCreate(BaseModel):
@@ -39,6 +39,35 @@ class GPSLogCreate(BaseModel):
         default=None,
         description="ISO timestamp of browser 'online' event; first-log-after-reconnect only"
     )
+
+
+class GPSBatchCreate(BaseModel):
+    """Envelope for POST /log/batch.
+
+    Records are kept as plain objects here and validated one by one in the
+    handler, so a single malformed point is reported as rejected instead of
+    failing the whole batch with a 422.
+    """
+    logs: List[Any] = Field(..., min_length=1)
+
+
+class GPSBatchItemResult(BaseModel):
+    index:      int
+    trip_id:    Optional[str] = None
+    client_seq: Optional[int] = None
+    status:     Literal["accepted", "duplicate", "conflict", "rejected", "retryable"]
+    log_id:     Optional[str] = None
+    reason:     Optional[str] = None
+
+
+class GPSBatchResponse(BaseModel):
+    received:  int
+    accepted:  int
+    duplicate: int
+    conflict:  int
+    rejected:  int
+    retryable: int
+    results:   List[GPSBatchItemResult]
 
 
 class GPSLogResponse(BaseModel):

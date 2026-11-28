@@ -25,6 +25,7 @@ one) and the database-level guarantee (the unique rule rejecting a duplicate
 outright), including the lost-race path where another request commits the same
 (trip_id, client_seq) between this request's pre-check and its insert.
 """
+import inspect
 from datetime import datetime, timezone
 
 import pytest
@@ -46,7 +47,7 @@ TRIP_ID = "2026-11-05_TESTJEEP_MALANDAY-RECTO_test"
 
 # The endpoint under test, without the slowapi rate-limit wrapper. The handler
 # body never reads `request`, so None is passed for it.
-handler = getattr(create_gps_log, "__wrapped__", create_gps_log)
+handler = inspect.unwrap(create_gps_log)   # under both slowapi wrappers
 
 
 def submit(db, seq, occupancy=1, lat=14.7187):

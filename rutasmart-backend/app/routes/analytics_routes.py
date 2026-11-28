@@ -18,14 +18,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.security import require_role
 from sqlalchemy.orm import Session
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 
 from app.database import get_db
 from app.models.trip import Trip, TripStatusEnum
 from app.models.gps_log import GPSLog
 
-limiter = Limiter(key_func=get_remote_address)
+from app.rate_limit import limiter  # one shared instance; see app/rate_limit.py
 
 # Malanday-Recto corridor bounding box (±0.05 degree buffer around corridor)
 CORRIDOR_LAT_MIN, CORRIDOR_LAT_MAX =  14.55,  14.75

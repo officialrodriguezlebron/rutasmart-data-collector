@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { createLatestGate, isAbortError } from "../../utils/latestRequest";
 import { getAdminTrips, getTripPipeline } from "../../services/api";
 import { phtDateStr, dirLabel } from "../../utils/adminFormatters";
 import "../AdminDashboard.css";
@@ -46,6 +47,8 @@ export default function AdminPipeline() {
   const [loading,  setLoading]  = useState(false);
   const [tripsLoading, setTripsLoading] = useState(true);
   const [err,      setErr]      = useState(null);
+  // Stable for the component lifetime; created once.
+  const [gate] = useState(createLatestGate);
 
   useEffect(() => {
     getAdminTrips()
@@ -60,14 +63,19 @@ export default function AdminPipeline() {
 
   useEffect(() => {
     if (!tripId) return;
+    // Only the latest selection may fill the page: switching trips aborts the
+    // previous request, and a response that still arrives is ignored.
+    const { signal, isCurrent } = gate.begin();
     setLoading(true);
     setData(null);
     setErr(null);
-    getTripPipeline(tripId)
-      .then(r => setData(r.data))
-      .catch(e => setErr(e.response?.data?.detail || "Failed to load pipeline data."))
-      .finally(() => setLoading(false));
-  }, [tripId]);
+    getTripPipeline(tripId, { signal })
+      .then(r => { if (isCurrent()) setData(r.data); })
+      .catch(e => { if (isCurrent() && !isAbortError(e)) setErr(e.response?.data?.detail || "Failed to load pipeline data."); })
+      .finally(() => { if (isCurrent()) setLoading(false); });
+  }, [tripId, gate]);
+
+  useEffect(() => () => gate.cancel(), [gate]);
 
   const pipe  = data?.pipeline || {};
   const sum   = data?.summary  || {};

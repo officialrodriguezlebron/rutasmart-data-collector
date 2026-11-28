@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { createLatestGate, isAbortError } from "../../utils/latestRequest";
 import { getAdminTrips, getTripSensitivity } from "../../services/api";
 import { phtDateStr, dirLabel } from "../../utils/adminFormatters";
 import "../AdminDashboard.css";
@@ -23,6 +24,8 @@ export default function AdminSensitivity() {
   const [loading,     setLoading]     = useState(false);
   const [tripsLoading,setTripsLoading]= useState(true);
   const [err,         setErr]         = useState(null);
+  // Stable for the component lifetime; created once.
+  const [gate] = useState(createLatestGate);
 
   useEffect(() => {
     getAdminTrips()
@@ -37,14 +40,19 @@ export default function AdminSensitivity() {
 
   useEffect(() => {
     if (!tripId) return;
+    // Only the latest selection may fill the page: switching trips aborts the
+    // previous request, and a response that still arrives is ignored.
+    const { signal, isCurrent } = gate.begin();
     setLoading(true);
     setData(null);
     setErr(null);
-    getTripSensitivity(tripId)
-      .then(r => setData(r.data))
-      .catch(e => setErr(e.response?.data?.detail || "Failed to load sensitivity data."))
-      .finally(() => setLoading(false));
-  }, [tripId]);
+    getTripSensitivity(tripId, { signal })
+      .then(r => { if (isCurrent()) setData(r.data); })
+      .catch(e => { if (isCurrent() && !isAbortError(e)) setErr(e.response?.data?.detail || "Failed to load sensitivity data."); })
+      .finally(() => { if (isCurrent()) setLoading(false); });
+  }, [tripId, gate]);
+
+  useEffect(() => () => gate.cancel(), [gate]);
 
   // Build lookup: grid[eps][minPts] = row
   const grid = {};

@@ -69,9 +69,11 @@ export default function AdminTrips() {
   const [page,     setPage]     = useState(1);
   const PAGE_SIZE = 12;
 
-  const load = () => {
+  // The trip list is shared with the corridor hook above, so opening this
+  // page issues one /admin/trips request, not two. Refresh forces a re-read.
+  const load = ({ force = false } = {}) => {
     setLoading(true);
-    Promise.all([getAdminTrips(), getAggregateDashboard()])
+    Promise.all([getAdminTrips({ force }), getAggregateDashboard()])
       .then(([t, a]) => { setTrips(t.data); setAggregate(a.data); })
       .catch(e => console.error(e))
       .finally(() => setLoading(false));
@@ -220,7 +222,7 @@ export default function AdminTrips() {
             </>
           }
           actions={
-            <button className="rs-btn" onClick={() => { load(); corridor.reload(); }} disabled={loading}>
+            <button className="rs-btn" onClick={() => { load({ force: true }); corridor.reload(); }} disabled={loading}>
               Refresh
             </button>
           }

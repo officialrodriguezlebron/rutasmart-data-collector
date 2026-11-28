@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
-import { logGPS, endTrip as endTripAPI, SESSION_EXPIRED_EVENT } from "../services/api";
+import { logGPS, logGPSBatch, endTrip as endTripAPI, SESSION_EXPIRED_EVENT } from "../services/api";
+import { createGpsUploader } from "../services/gpsUploadQueue.js";
+import { createSeqCounter } from "../utils/seqCounter.js";
 import { tripService } from "../services/tripService.js";
 import { getOrCreateDeviceId, toEpochMillis } from "../utils/deviceId.js";
 import { useBackendHealth } from "../hooks/useBackendHealth.js";
@@ -62,7 +64,6 @@ function Recording() {
   const latestGpsRef = useRef(gpsData);
   const latestOccupancyRef = useRef(initialOccupancy);
   const logsSentRef = useRef(0);
-  const isFlushing = useRef(false);
   const wakeLockRef = useRef(null);   // Screen Wake Lock sentinel
 
   // ── Wake Lock support detection ──────────────────────────────────────────
@@ -74,8 +75,11 @@ function Recording() {
   // ── KPI instrumentation refs ─────────────────────────────────────────────
   // clientSeqRef: increments by 1 for every payload the interval constructs,
   //   regardless of network state. Gaps in the DB sequence = confirmed lost
-  //   logs (KPI #5).
+  //   logs (KPI #5). Persisted per trip (utils/seqCounter.js) so a reload
+  //   mid-trip continues the sequence instead of reusing numbers the backend
+  //   already stored, which it would treat as replays and drop.
   const clientSeqRef = useRef(0);
+  const seqCounterRef = useRef(null);
 
   // onlineEventAtRef: set to Date.now() ISO string when the browser fires the
   //   'online' event. Attached to the first log after reconnect so the backend
@@ -176,60 +180,82 @@ function Recording() {
     addDebug(`Queued. Queue size: ${queue.length}`);
   };
 
+  // Readings the server refused for good (invalid, or a sequence conflict).
+  // Kept per trip for review instead of being retried forever.
+  const FAILED_KEY = activeTrip ? `gps_failed_${activeTrip.tripId}` : null;
+  const readFailed = () => {
+    if (!FAILED_KEY) return [];
+    try { return JSON.parse(localStorage.getItem(FAILED_KEY)) || []; } catch { return []; }
+  };
+  const writeFailed = (items) => {
+    if (FAILED_KEY) localStorage.setItem(FAILED_KEY, JSON.stringify(items));
+  };
+
   /**
-   * Try to upload everything currently queued.
+   * Batched, paced upload of the offline queue (services/gpsUploadQueue.js).
    *
-   * Returns the number of logs still unsent afterwards, so callers — End Trip
-   * especially — can tell the difference between "all delivered" and "nothing
-   * got through". Previously this returned nothing and End Trip cleared the
-   * queue unconditionally, discarding unsent GPS data whenever the backend
-   * was unreachable, which is exactly the case the queue exists for.
+   * Replaces the loop that sent every queued point as its own request on
+   * every 3 s tick and retried a 429 on the very next tick. Now: up to 100
+   * points per POST /log/batch, at most one batch per 5 s, Retry-After
+   * honoured, exponential backoff on server or network errors, nothing sent
+   * while offline, and only points the server confirmed are removed.
    */
-  const flushQueue = async () => {
-    if (isFlushing.current) return getQueue().length;
-    const snapshot = getQueue();          // snapshot length at flush start
-    if (snapshot.length === 0) return 0;
-
-    isFlushing.current = true;
-    addDebug(`Flushing ${snapshot.length} queued logs...`);
-
-    const failed = [];
-
-    for (const log of snapshot) {
-      // Attach the reconnect event timestamp to the first log of this flush,
-      // then clear it so subsequent logs in the same flush don't carry it.
-      const logWithOnline = onlineEventAtRef.current
-        ? { ...log, client_online_event_at: onlineEventAtRef.current }
-        : log;
-      if (onlineEventAtRef.current) onlineEventAtRef.current = null;
-
-      try {
-        await logGPS(logWithOnline);
+  const uploaderRef = useRef(null);
+  if (uploaderRef.current == null) {
+    uploaderRef.current = createGpsUploader({
+      readQueue: () => getQueue(),
+      writeQueue: (q) => saveQueue(q),
+      readFailed,
+      writeFailed,
+      sendBatch: async (items) => {
+        const res = await logGPSBatch(items);
+        const accepted = (res.data?.results || [])
+          .filter((r) => r.status === "accepted" || r.status === "duplicate").length;
+        if (accepted) {
+          logsSentRef.current += accepted;
+          setLogsSent(logsSentRef.current);
+        }
+        addDebug(`Batch of ${items.length}: ${res.data?.accepted ?? 0} stored, ` +
+                 `${res.data?.duplicate ?? 0} already stored, ` +
+                 `${(res.data?.rejected ?? 0) + (res.data?.conflict ?? 0)} refused`);
+        return res.data;
+      },
+      sendSingle: async (item) => {
+        await logGPS(item);
         logsSentRef.current += 1;
         setLogsSent(logsSentRef.current);
-        addDebug(`Flushed 1 queued log. Total sent: ${logsSentRef.current}`);
-      } catch (err) {
-        failed.push(log);               // keep original (without online stamp)
-        addDebug(`Flush failed: ${err?.message || "unknown error"}`);
-      }
+      },
+      isOnline: () => navigator.onLine,
+      takeOnlineStamp: () => {
+        const s = onlineEventAtRef.current;
+        onlineEventAtRef.current = null;
+        return s;
+      },
+      log: addDebug,
+    });
+  }
+
+  /** One paced upload step; returns how many logs are still queued. */
+  const flushQueue = async () => {
+    const r = await uploaderRef.current.flush();
+    return r.remaining;
+  };
+
+  /** Upload until empty or paused (End Trip, manual retry). */
+  const drainQueue = async () => {
+    const r = await uploaderRef.current.drain();
+    if (r.skipped === "paused") {
+      addDebug(`Uploads paused for ${Math.ceil(uploaderRef.current.pausedForMs() / 1000)} s ` +
+               `(${uploaderRef.current.pauseReason() || "server busy"}).`);
     }
-
-    // Race-condition fix: re-read queue and keep anything added DURING the
-    // flush (new offline failures) plus whatever we couldn't send.
-    const current = getQueue();
-    const addedDuringFlush = current.slice(snapshot.length);
-    const remaining = [...failed, ...addedDuringFlush];
-    saveQueue(remaining);
-
-    isFlushing.current = false;
-    return remaining.length;
+    return r.remaining;
   };
 
   /** Manual retry offered when End Trip is blocked by unsent logs. */
   const handleRetryUpload = async () => {
     setRetrying(true);
     addDebug("Manual retry — flushing queue...");
-    const remaining = await flushQueue();
+    const remaining = await drainQueue();
     setEndBlocked(remaining);
     addDebug(remaining === 0
       ? "All queued logs uploaded. You can end the trip now."
@@ -303,6 +329,7 @@ function Recording() {
       // will be attached to the first log flushed after reconnect so the
       // backend can compute flush latency (KPI #6).
       onlineEventAtRef.current = new Date().toISOString();
+      uploaderRef.current.onOnline();     // drop network backoff, keep a 429 pause
       addDebug("Back online — flushing queue");
       await flushQueue();
     };
@@ -319,7 +346,6 @@ function Recording() {
       window.removeEventListener("online", goOnline);
       window.removeEventListener("offline", goOffline);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -338,7 +364,10 @@ function Recording() {
 
       // Increment sequence counter BEFORE building the payload so the very
       // first log is seq=1. Gaps in the DB sequence confirm lost logs (KPI #5).
-      clientSeqRef.current += 1;
+      if (!seqCounterRef.current) {
+        seqCounterRef.current = createSeqCounter(activeTrip.tripId, localStorage, getQueue());
+      }
+      clientSeqRef.current = seqCounterRef.current.next();
 
       const payload = {
         trip_id:        activeTrip.tripId,
@@ -356,16 +385,27 @@ function Recording() {
         client_online_event_at: null,                // set on first post-reconnect flush only
       };
 
-      try {
-        await logGPS(payload);
-        logsSentRef.current += 1;
-        setLogsSent(logsSentRef.current);
-        addDebug(`Log sent. seq=${clientSeqRef.current} total=${logsSentRef.current}`);
-      } catch (err) {
-        // Direct send failed — queue it (offline queue is the only localStorage
-        // write for GPS data; tripService.addLog removed to avoid quota bloat)
-        addDebug(`Direct send failed (${err?.message || "error"}) — queuing`);
+      // Live points stay single requests: the backend stamps each with its
+      // receive time, which the analytics use as the observation time.
+      // While uploads are paused (rate limited, backing off) or the browser
+      // is offline, the point goes straight to the queue without a request.
+      const uploader = uploaderRef.current;
+      if (uploader.isPaused() || !navigator.onLine) {
         addToQueue(payload);
+      } else {
+        try {
+          await logGPS(payload);
+          uploader.noteSuccess();
+          logsSentRef.current += 1;
+          setLogsSent(logsSentRef.current);
+          addDebug(`Log sent. seq=${clientSeqRef.current} total=${logsSentRef.current}`);
+        } catch (err) {
+          // Direct send failed — queue it (offline queue is the only localStorage
+          // write for GPS data; tripService.addLog removed to avoid quota bloat)
+          addDebug(`Direct send failed (${err?.message || "error"}) — queuing`);
+          addToQueue(payload);
+          uploader.noteFailure(err);
+        }
       }
 
       await flushQueue();
@@ -413,7 +453,7 @@ function Recording() {
       // be closed. Tearing down before the flush would leave the jeepney
       // untracked while the trip is still, in fact, active.
       addDebug("Trip ending — final flush...");
-      const remaining = await flushQueue();
+      const remaining = await drainQueue();
 
       if (remaining > 0) {
         // Do not finish a trip while GPS data is still undelivered: the queue,
@@ -432,6 +472,7 @@ function Recording() {
       }
 
       clearQueue();   // safe: the flush above confirmed nothing is left
+      seqCounterRef.current?.clear();   // this trip will never log again
 
       let endTripSucceeded = false;
       const RETRY_DELAYS_MS = [0, 2000, 5000];

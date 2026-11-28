@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { createLatestGate, isAbortError } from "../../utils/latestRequest";
 import { getAdminTrips, getTripEvaluate } from "../../services/api";
 import { phtDateStr, dirLabel } from "../../utils/adminFormatters";
 import "../AdminDashboard.css";
@@ -24,6 +25,8 @@ export default function AdminEvaluate() {
   const [loading,      setLoading]      = useState(false);
   const [tripsLoading, setTripsLoading] = useState(true);
   const [err,          setErr]          = useState(null);
+  // Stable for the component lifetime; created once.
+  const [gate] = useState(createLatestGate);
 
   useEffect(() => {
     getAdminTrips()
@@ -38,14 +41,19 @@ export default function AdminEvaluate() {
 
   useEffect(() => {
     if (!tripId) return;
+    // Only the latest selection may fill the page: switching trips aborts the
+    // previous request, and a response that still arrives is ignored.
+    const { signal, isCurrent } = gate.begin();
     setLoading(true);
     setData(null);
     setErr(null);
-    getTripEvaluate(tripId)
-      .then(r => setData(r.data))
-      .catch(e => setErr(e.response?.data?.detail || "Evaluation failed. Trip may have too few clusters (need ≥ 2)."))
-      .finally(() => setLoading(false));
-  }, [tripId]);
+    getTripEvaluate(tripId, 50, 5, { signal })
+      .then(r => { if (isCurrent()) setData(r.data); })
+      .catch(e => { if (isCurrent() && !isAbortError(e)) setErr(e.response?.data?.detail || "Evaluation failed. Trip may have too few clusters (need ≥ 2)."); })
+      .finally(() => { if (isCurrent()) setLoading(false); });
+  }, [tripId, gate]);
+
+  useEffect(() => () => gate.cancel(), [gate]);
 
   const sil = data?.silhouette    || {};
   const db  = data?.davies_bouldin || {};

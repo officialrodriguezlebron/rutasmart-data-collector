@@ -11,6 +11,7 @@ import {
   runTripDBSCAN, runTripDBSCANKalman, runTripWDBSCAN, getTripEvaluate,
 } from "../services/api";
 import { fetchMergedCorridor } from "../components/admin";
+import { createLatestGate, isAbortError } from "../utils/latestRequest";
 import { fieldStopLabel } from "../utils/adminFormatters";
 import TripMap from "./TripMap";
 import "./AnalyticsEngine.css";
@@ -491,6 +492,13 @@ export default function AnalyticsEngine() {
 
   // ── Trip list — fetched once so admin can pick from a dropdown ───────────
   const [tripList,     setTripList]     = useState([]);
+
+  // Only the latest run may write a result panel (stale-response guard).
+  // resultGate covers everything that writes `data`; compareGate the
+  // comparison panel.
+  const [resultGate]  = useState(createLatestGate);
+  const [compareGate] = useState(createLatestGate);
+  useEffect(() => () => { resultGate.cancel(); compareGate.cancel(); }, [resultGate, compareGate]);
   const [tripsLoading, setTripsLoading] = useState(true);
 
   useEffect(() => {
@@ -525,20 +533,22 @@ export default function AnalyticsEngine() {
   const runAnalysis = useCallback(async (landOnTab = "overview") => {
     const id = tripId.trim();
     if (!id) { setError("Enter a trip ID first."); return; }
+    const { signal, isCurrent } = resultGate.begin();
     setLoading(true); setError(null); setData(null);
     try {
-      const res = await runAllAnalytics(id, epsM, minPts);
+      const res = await runAllAnalytics(id, epsM, minPts, { signal });
+      if (!isCurrent()) return;            // a newer run owns the screen
       setData(res.data);
       // Land on the requested tab. A manual run defaults to Overview; a
       // ?tab= deep link passes its own so the sidebar entry opens the
       // section it names instead of bouncing back to the summary.
       setActiveTab(typeof landOnTab === "string" ? landOnTab : "overview");
     } catch (e) {
-      setError(apiError(e, "Analysis failed."));
+      if (isCurrent() && !isAbortError(e)) setError(apiError(e, "Analysis failed."));
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [tripId, epsM, minPts]);
+  }, [tripId, epsM, minPts, resultGate]);
 
   /**
    * Run once automatically when the page is opened through a sidebar deep
@@ -568,14 +578,16 @@ export default function AnalyticsEngine() {
 
   const rerunDBSCAN = useCallback(async () => {
     if (!data) return;
+    const { signal, isCurrent } = resultGate.begin();
     setLoading(true); setError(null);
     try {
-      const res = await runTripDBSCAN(data.trip_id, epsM, minPts);
+      const res = await runTripDBSCAN(data.trip_id, epsM, minPts, { signal });
+      if (!isCurrent()) return;
       const dbscan = res.data;
       setData(prev => ({ ...prev, dbscan }));
-    } catch (e) { setError(apiError(e, "Re-run failed.")); }
-    finally { setLoading(false); }
-  }, [data, epsM, minPts]);
+    } catch (e) { if (isCurrent() && !isAbortError(e)) setError(apiError(e, "Re-run failed.")); }
+    finally { if (isCurrent()) setLoading(false); }
+  }, [data, epsM, minPts, resultGate]);
 
   const q   = data?.gps_quality;
   // Clear comparison results when trip ID changes
@@ -585,6 +597,7 @@ export default function AnalyticsEngine() {
   }, [tripId]);
 
   const runComparison = useCallback(async () => {
+    const { signal, isCurrent } = compareGate.begin();
     setComparing(true);
     setCompareError(null);
     setCompareData(null);
@@ -595,6 +608,7 @@ export default function AnalyticsEngine() {
       // Merged mode — use the /merged/compare endpoint
       if ((mode === "day" || mode === "all") && aggData?.source_trips?.length) {
         const res = await runMergedCompare(aggData.source_trips, epsM, minPts);
+        if (!isCurrent()) return;
         const json = res.data;
         if (json.detail) throw new Error(json.detail);
 
@@ -614,11 +628,12 @@ export default function AnalyticsEngine() {
       if (!id) return;
       const eps = epsM; const mp = minPts;
       const [vanillaRes, kalmanRes, wRes, evalRes] = await Promise.all([
-        runTripDBSCAN(id, eps, mp),
-        runTripDBSCANKalman(id, eps, mp),
-        runTripWDBSCAN(id, eps, mp),
-        getTripEvaluate(id, eps, mp),
+        runTripDBSCAN(id, eps, mp, { signal }),
+        runTripDBSCANKalman(id, eps, mp, { signal }),
+        runTripWDBSCAN(id, eps, mp, { signal }),
+        getTripEvaluate(id, eps, mp, { signal }),
       ]);
+      if (!isCurrent()) return;
       const [vanilla, kalman, weighted, evalData] = [
         vanillaRes.data, kalmanRes.data, wRes.data, evalRes.data,
       ];
@@ -630,12 +645,13 @@ export default function AnalyticsEngine() {
         shiftWeighted: matchCentroidShifts(vanilla.clusters, weighted.clusters),
       });
     } catch (e) {
-      setCompareError(apiError(e, "Comparison failed."));
+      if (isCurrent() && !isAbortError(e)) setCompareError(apiError(e, "Comparison failed."));
     } finally {
-      setComparing(false);
+      if (isCurrent()) setComparing(false);
     }
-  }, [tripId, epsM, minPts, mode, aggData]);
+  }, [tripId, epsM, minPts, mode, aggData, compareGate]);
   const runAggregate = useCallback(async () => {
+    const { isCurrent } = resultGate.begin();
     setAggLoading(true); setAggError(null); setAggData(null);
     setData(null); setError(null); setCompareData(null); setCompareError(null);
     setActiveTab("overview");
@@ -675,6 +691,9 @@ export default function AnalyticsEngine() {
       // means this is served from memory instead of re-running DBSCAN over
       // every merged point.
       const json = await fetchMergedCorridor(tripIds.join(","), epsM, minPts);
+      // The merged fetch is shared with other pages, so it is not aborted;
+      // a result that arrives after a newer run started is simply ignored.
+      if (!isCurrent()) return;
 
       // Step 3 — feed into setData so all 6 existing tabs render automatically
       setData(json);
@@ -688,11 +707,11 @@ export default function AnalyticsEngine() {
       });
 
     } catch (e) {
-      setAggError(apiError(e, "Failed to load aggregate data."));
+      if (isCurrent()) setAggError(apiError(e, "Failed to load aggregate data."));
     } finally {
-      setAggLoading(false);
+      if (isCurrent()) setAggLoading(false);
     }
-  }, [mode, selectedDay, tripList, epsM, minPts]);
+  }, [mode, selectedDay, tripList, epsM, minPts, resultGate]);
 
   const db  = data?.dbscan;
   const lf  = data?.load_factor;

@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
-import { getAdminTrips, runMergedAll, MERGED_TRIP_LIMIT } from "../../services/api";
+import { getAdminTrips, runMergedAll } from "../../services/api";
+import { selectCorridorTrips } from "../../utils/corridorSelection";
 import { phtDateStr } from "../../utils/adminFormatters";
 import { PERIOD_ORDER } from "./definitions";
 
@@ -149,11 +150,14 @@ export function useCorridorAnalytics({ direction = "ALL", range = "ALL" } = {}) 
 
   const [reloadToken, setReloadToken] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  // An explicit Refresh must re-read the trip list too, not the shared copy.
+  const [forceTrips, setForceTrips] = useState(false);
 
   const reload = useCallback(() => {
     // Runs from a click, not from an effect body. An explicit Refresh should
     // really re-fetch, so the cache is dropped first.
     clearCorridorCache();
+    setForceTrips(true);
     setTripsErr(null);
     setTripsLoading(true);
     setError(null);
@@ -164,7 +168,7 @@ export function useCorridorAnalytics({ direction = "ALL", range = "ALL" } = {}) 
 
   useEffect(() => {
     let cancelled = false;
-    getAdminTrips()
+    getAdminTrips({ force: forceTrips })
       .then((r) => { if (!cancelled) setTrips(Array.isArray(r.data) ? r.data : []); })
       .catch((e) => {
         if (cancelled) return;
@@ -174,35 +178,20 @@ export function useCorridorAnalytics({ direction = "ALL", range = "ALL" } = {}) 
       })
       .finally(() => { if (!cancelled) setTripsLoading(false); });
     return () => { cancelled = true; };
+    // forceTrips is read, not a trigger: reloadToken drives re-fetching.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reloadToken]);
 
-  const completed = useMemo(
-    () => trips.filter((t) => t.status === "COMPLETED"),
-    [trips],
+  // One definition of which trips the merged request covers, shared with
+  // every page that reads this hook (utils/corridorSelection.js).
+  const { completed, selected, sentTrips, truncated, sentIds } = useMemo(
+    () => selectCorridorTrips(trips, { direction, range, nowMs }),
+    [trips, direction, range, nowMs],
   );
-
   const activeCount = useMemo(
     () => trips.filter((t) => t.status === "ACTIVE").length,
     [trips],
   );
-
-  const selected = useMemo(() => {
-    const days = range === "ALL" ? null : Number(range);
-    let out = completed;
-    if (direction !== "ALL") out = out.filter((t) => t.direction === direction);
-    if (days) {
-      const cutoff = nowMs - days * 86400000;
-      out = out.filter((t) => {
-        const ms = Date.parse(t.start_time + (t.start_time?.endsWith("Z") ? "" : "Z"));
-        return Number.isFinite(ms) && ms >= cutoff;
-      });
-    }
-    return out;
-  }, [completed, direction, range, nowMs]);
-
-  const sentTrips = useMemo(() => selected.slice(0, MERGED_TRIP_LIMIT), [selected]);
-  const truncated = selected.length > sentTrips.length;
-  const sentIds = useMemo(() => sentTrips.map((t) => t.trip_id).join(","), [sentTrips]);
 
   useEffect(() => {
     if (!sentIds) return;

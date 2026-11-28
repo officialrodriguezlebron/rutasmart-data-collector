@@ -1,9 +1,9 @@
 from fastapi import FastAPI, Request, HTTPException, Depends, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
+from app.rate_limit import limiter, rate_limit_exceeded_handler
+from app.public_live import get_live_route_cached
 from sqlalchemy.orm import Session
 from datetime import datetime
 import os, csv, io, uuid, logging, secrets, time
@@ -29,10 +29,11 @@ logging.basicConfig(
 )
 logger = logging.getLogger("rutasmart")
 
-limiter = Limiter(key_func=get_remote_address)
 app = FastAPI(title="RutaSmart API", version="1.0.0")
+# One limiter for every router, so the 429 handler can read the window that
+# refused the request and send a real Retry-After (app/rate_limit.py).
 app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
 ALLOWED_ORIGINS = [
     "http://localhost:5173",
@@ -203,82 +204,12 @@ def get_live_route(route_id: str, db: Session = Depends(get_db)):
       MODERATE — 41-75%
       FULL     — 76-100%
       OVERCAP  — over official capacity
+
+    The answer is identical for every viewer, so it is computed once per
+    PUBLIC_ROUTE_CACHE_TTL_SECONDS (default 3 s) and shared; see
+    app/public_live.py. The session connects to the database only on a miss.
     """
-    from sqlalchemy import desc, func
-
-    normalized = route_id.strip().upper().replace(" ", "")
-    if normalized in ("MR-001", "MR001", "MR_001"):
-        active_trips = (
-            db.query(Trip)
-            .filter(
-                Trip.status == TripStatusEnum.ACTIVE,
-                func.replace(func.replace(func.upper(Trip.route_id), "_", ""), "-", "").in_(["MR001"])
-            )
-            .all()
-        )
-    else:
-        active_trips = (
-            db.query(Trip)
-            .filter(Trip.route_id == route_id, Trip.status == TripStatusEnum.ACTIVE)
-            .all()
-        )
-
-    jeepneys = []
-    for trip in active_trips:
-        last_log = (
-            db.query(GPSLog)
-            .filter(GPSLog.trip_id == trip.trip_id)
-            .order_by(desc(GPSLog.timestamp))
-            .first()
-        )
-
-        if not last_log:
-            continue
-
-        occ = last_log.occupancy_count
-        cap = trip.official_capacity or 26
-        pct = (occ / cap * 100) if cap > 0 else 0
-
-        if occ > cap:
-            tier = "OVERCAP"
-            color = "#c62828"
-        elif pct > 75:
-            tier = "FULL"
-            color = "#ef6c00"
-        elif pct > 40:
-            tier = "MODERATE"
-            color = "#f9a825"
-        else:
-            tier = "AVAILABLE"
-            color = "#2e7d32"
-
-        jeepneys.append({
-            "trip_id":       trip.trip_id,
-            "jeep_code":     trip.jeep_code,
-            "direction":     trip.direction,
-            "occupancy":     occ,
-            "capacity":      cap,
-            "occupancy_pct": round(pct, 1),
-            "tier":          tier,
-            "color":         color,
-            "last_lat":      last_log.latitude,
-            "last_lon":      last_log.longitude,
-            "last_accuracy": last_log.accuracy,
-            "last_updated":  last_log.timestamp.isoformat() if last_log.timestamp else None,
-            "gps_quality":   str(last_log.gps_quality_flag.value
-                                 if hasattr(last_log.gps_quality_flag, "value")
-                                 else last_log.gps_quality_flag),
-        })
-
-    jeepneys.sort(key=lambda j: j["occupancy_pct"], reverse=True)
-
-    return {
-        "route_id":     route_id,
-        "route_name":   "Malanday - Recto" if route_id == "MR-001" else route_id,
-        "active_count": len(jeepneys),
-        "jeepneys":     jeepneys,
-        "polled_at":    __import__("datetime").datetime.utcnow().isoformat() + "Z",
-    }
+    return get_live_route_cached(route_id, lambda: db)
 
 
 # ── Admin endpoints ────────────────────────────────────────────────────────
