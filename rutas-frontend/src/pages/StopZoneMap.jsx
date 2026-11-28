@@ -22,7 +22,7 @@ L.Icon.Default.mergeOptions({
 });
 
 import { CORRIDOR, RETURN_CORRIDOR } from "../data/corridor";
-const API = import.meta.env.VITE_API_URL;
+import { getPublicStopZones } from "../services/api";
 
 const DIR_LABELS = {
   "MALANDAY-RECTO": "Malanday → Recto",
@@ -330,9 +330,8 @@ export default function StopZoneMap({
     let dead = false;
     setLoading(true);
     setZones([]);
-    // Fetch stops for THIS direction from the API
-    fetch(`${API}/public/route/${routeId}/stop-zones?direction=${direction}`)
-      .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+    // Stops for THIS direction; cached per direction (services/api.js)
+    getPublicStopZones(routeId, direction)
       .then(d => { if (!dead) { setZones(d.stop_zones || []); setLoading(false); } })
       .catch(() => { if (!dead) setLoading(false); });
     return () => { dead = true; };

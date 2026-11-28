@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from datetime import datetime, timedelta
@@ -12,6 +12,8 @@ from app.analytics.algorithms import GPSPoint, run_dbscan
 from app.analytics.corridor import match_to_corridor, haversine_m
 from app.analytics.cluster_evaluation import GROUND_TRUTH_STOPS
 from app.security import require_role
+from app.analytics_cache import cached_analytics, trips_version, zones_version
+from app.rate_limit import ADMIN_HEAVY_LIMIT, api_identity, api_limits_disabled, limiter
 
 router = APIRouter()
 
@@ -71,6 +73,120 @@ def _get_completed_trips(route_id: str, db: Session, direction: Optional[str] = 
     return q.all()
 
 
+_ZONE_QUALITY = (GPSQualityEnum.GOOD, GPSQualityEnum.ACCEPTABLE)
+
+
+def _zone_points(trips, db: Session):
+    """(points, capacity) for publish and preview, in one query.
+
+    Replaces one log query per trip. The pooled points are identical and in
+    the same sequence: trips in the order given, and within each trip the
+    logs in insertion order (log id). DBSCAN is sensitive to input order, so
+    this is deliberate. The per-trip query had no ORDER BY, so its order was
+    whatever the database returned, which for an append-only table is
+    insertion order; this makes that explicit.
+
+    The capacity is the last trip's, exactly as the per-trip loop left it.
+    """
+    ids = [t.trip_id for t in trips]
+    by_trip = {tid: [] for tid in ids}
+    if ids:
+        for log in (db.query(GPSLog)
+                    .filter(GPSLog.trip_id.in_(ids),
+                            GPSLog.gps_quality_flag.in_(list(_ZONE_QUALITY)))
+                    .order_by(GPSLog.id.asc())
+                    .all()):
+            bucket = by_trip.get(log.trip_id)
+            if bucket is not None:
+                bucket.append(log)
+
+    all_points = []
+    cap = 26
+    for trip in trips:
+        cap = trip.official_capacity or 26
+        for log in by_trip[trip.trip_id]:
+            all_points.append(GPSPoint(
+                log_id=str(log.log_id),
+                trip_id=trip.trip_id,
+                latitude=log.latitude,
+                longitude=log.longitude,
+                accuracy=log.accuracy,
+                occupancy_count=log.occupancy_count,
+                timestamp=log.timestamp,
+                gps_quality_flag=str(
+                    log.gps_quality_flag.value
+                    if hasattr(log.gps_quality_flag, "value")
+                    else log.gps_quality_flag
+                ),
+            ))
+    return all_points, cap
+
+
+# ── Trip-day coverage, shared by recommendations and action items ─────────
+_COVER_M = 50.0
+_COVER_LAT_TOL = 0.00045
+_COVER_LON_TOL = 0.00060
+
+
+def _cover_points(trip_ids, db: Session) -> dict:
+    """GOOD/ACCEPTABLE (lat, lon) per trip, fetched once for every zone."""
+    points_by_trip: dict = {tid: [] for tid in trip_ids}
+    if trip_ids:
+        for row_tid, row_lat, row_lon in (
+            db.query(GPSLog.trip_id, GPSLog.latitude, GPSLog.longitude)
+            .filter(
+                GPSLog.trip_id.in_(list(trip_ids)),
+                GPSLog.gps_quality_flag.in_(list(_ZONE_QUALITY)),
+            )
+            .all()
+        ):
+            points_by_trip[row_tid].append((float(row_lat), float(row_lon)))
+    return points_by_trip
+
+
+def _days_covered(z_lat: float, z_lon: float, trip_day_map: dict, points_by_trip: dict) -> int:
+    """Collection days with at least one point within _COVER_M of the zone.
+
+    Bounding-box pre-filter, then exact Haversine: the same two tests, in the
+    same order, that the per-(zone, day, trip) SQL used to apply.
+    """
+    lat_lo, lat_hi = z_lat - _COVER_LAT_TOL, z_lat + _COVER_LAT_TOL
+    lon_lo, lon_hi = z_lon - _COVER_LON_TOL, z_lon + _COVER_LON_TOL
+    days_covered = 0
+    for _day, trip_ids in trip_day_map.items():
+        hit = False
+        for tid in trip_ids:
+            if hit:
+                break
+            for cand_lat, cand_lon in points_by_trip.get(tid, ()):
+                if not (lat_lo <= cand_lat <= lat_hi and lon_lo <= cand_lon <= lon_hi):
+                    continue
+                if haversine_m(z_lat, z_lon, cand_lat, cand_lon) <= _COVER_M:
+                    hit = True
+                    break
+        if hit:
+            days_covered += 1
+    return days_covered
+
+
+def _completed_trips_version(db: Session, route_id: str, direction=None) -> tuple:
+    trips = _get_completed_trips(route_id, db, direction=direction)
+    return trips_version(db, [t.trip_id for t in trips])
+
+
+def _preview_version(db, route_id: str, direction: str, **_):
+    if direction not in VALID_DIRECTIONS:
+        return None                       # the endpoint rejects it
+    return _completed_trips_version(db, route_id, direction)
+
+
+def _recommendations_version(db, route_id: str, direction: str, **_):
+    if direction not in VALID_DIRECTIONS:
+        return None
+    return (_completed_trips_version(db, route_id, direction),
+            zones_version(db, route_id, direction))
+
+
 # ── Admin: publish stop zones for a route + direction ──────────────────────
 
 @router.post("/admin/route/{route_id}/publish-stops", tags=["Admin"],
@@ -108,38 +224,8 @@ def publish_stop_zones(
                    "Record and complete at least one trip in this direction before publishing."
         )
 
-    # Pool GPS logs from all trips in this direction
-    all_points = []
-    cap = 26
-
-    for trip in trips:
-        cap = trip.official_capacity or 26
-        logs = (
-            db.query(GPSLog)
-            .filter(
-                GPSLog.trip_id == trip.trip_id,
-                GPSLog.gps_quality_flag.in_([
-                    GPSQualityEnum.GOOD,
-                    GPSQualityEnum.ACCEPTABLE,
-                ])
-            )
-            .all()
-        )
-        for log in logs:
-            all_points.append(GPSPoint(
-                log_id=str(log.log_id),
-                trip_id=trip.trip_id,
-                latitude=log.latitude,
-                longitude=log.longitude,
-                accuracy=log.accuracy,
-                occupancy_count=log.occupancy_count,
-                timestamp=log.timestamp,
-                gps_quality_flag=str(
-                    log.gps_quality_flag.value
-                    if hasattr(log.gps_quality_flag, "value")
-                    else log.gps_quality_flag
-                ),
-            ))
+    # Pool GPS logs from all trips in this direction (one query)
+    all_points, cap = _zone_points(trips, db)
 
     if not all_points:
         raise HTTPException(
@@ -224,7 +310,10 @@ def publish_stop_zones(
 
 @router.get("/admin/route/{route_id}/preview-stops", tags=["Admin"],
             dependencies=[Depends(require_role("ADMIN"))])
+@limiter.limit(ADMIN_HEAVY_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+@cached_analytics("preview-stops", _preview_version)
 def preview_stop_zones(
+    request: Request,
     route_id: str,
     direction: str = Query("MALANDAY-RECTO"),
     db: Session = Depends(get_db),
@@ -250,36 +339,7 @@ def preview_stop_zones(
             "message":   "No completed trips found for this direction.",
         }
 
-    all_points = []
-    cap = 26
-    for trip in trips:
-        cap = trip.official_capacity or 26
-        logs = (
-            db.query(GPSLog)
-            .filter(
-                GPSLog.trip_id == trip.trip_id,
-                GPSLog.gps_quality_flag.in_([
-                    GPSQualityEnum.GOOD,
-                    GPSQualityEnum.ACCEPTABLE,
-                ])
-            )
-            .all()
-        )
-        for log in logs:
-            all_points.append(GPSPoint(
-                log_id=str(log.log_id),
-                trip_id=trip.trip_id,
-                latitude=log.latitude,
-                longitude=log.longitude,
-                accuracy=log.accuracy,
-                occupancy_count=log.occupancy_count,
-                timestamp=log.timestamp,
-                gps_quality_flag=str(
-                    log.gps_quality_flag.value
-                    if hasattr(log.gps_quality_flag, "value")
-                    else log.gps_quality_flag
-                ),
-            ))
+    all_points, cap = _zone_points(trips, db)      # one query
 
     if not all_points:
         return {
@@ -473,7 +533,10 @@ def get_public_stop_zones(
 
 @router.get("/stop-zones/recommendations", tags=["Admin"],
             dependencies=[Depends(require_role("ADMIN"))])
+@limiter.limit(ADMIN_HEAVY_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+@cached_analytics("recommendations", _recommendations_version)
 def get_stop_zone_recommendations(
+    request: Request,
     route_id:  str = Query("MR-001"),
     direction: str = Query("MALANDAY-RECTO"),
     db: Session = Depends(get_db),
@@ -487,9 +550,6 @@ def get_stop_zone_recommendations(
     Pure function — no writes.
     """
     PHT_OFFSET = timedelta(hours=8)
-    COVER_M    = 50.0
-    LAT_TOL    = 0.00045
-    LON_TOL    = 0.00060
 
     if direction not in VALID_DIRECTIONS:
         raise HTTPException(
@@ -561,41 +621,15 @@ def get_stop_zone_recommendations(
     # only make coverage more accurate, and the equivalence check against
     # the pre-change responses confirms it changes nothing on this dataset.
     scoped_trip_ids = sorted({tid for tids in trip_day_map.values() for tid in tids})
-    points_by_trip: dict = {tid: [] for tid in scoped_trip_ids}
-    if scoped_trip_ids:
-        for row_tid, row_lat, row_lon in (
-            db.query(GPSLog.trip_id, GPSLog.latitude, GPSLog.longitude)
-            .filter(
-                GPSLog.trip_id.in_(scoped_trip_ids),
-                GPSLog.gps_quality_flag.in_([GPSQualityEnum.GOOD, GPSQualityEnum.ACCEPTABLE]),
-            )
-            .all()
-        ):
-            points_by_trip[row_tid].append((float(row_lat), float(row_lon)))
+    points_by_trip = _cover_points(scoped_trip_ids, db)
 
     result_zones = []
     for zone in zones:
         z_lat = float(zone.lat)
         z_lon = float(zone.lon)
 
-        # Trip-day coverage — bounding box pre-filter + exact Haversine,
-        # same two tests in the same order as before, now in Python.
-        lat_lo, lat_hi = z_lat - LAT_TOL, z_lat + LAT_TOL
-        lon_lo, lon_hi = z_lon - LON_TOL, z_lon + LON_TOL
-        days_covered = 0
-        for _day, trip_ids in trip_day_map.items():
-            hit = False
-            for tid in trip_ids:
-                if hit:
-                    break
-                for cand_lat, cand_lon in points_by_trip.get(tid, ()):
-                    if not (lat_lo <= cand_lat <= lat_hi and lon_lo <= cand_lon <= lon_hi):
-                        continue
-                    if haversine_m(z_lat, z_lon, cand_lat, cand_lon) <= COVER_M:
-                        hit = True
-                        break
-            if hit:
-                days_covered += 1
+        # Trip-day coverage — bounding box pre-filter + exact Haversine.
+        days_covered = _days_covered(z_lat, z_lon, trip_day_map, points_by_trip)
 
         coverage_pct = (days_covered / total_trip_days * 100) if total_trip_days else 0.0
         confidence   = "High" if coverage_pct >= 60 else "Medium" if coverage_pct >= 30 else "Low"
@@ -635,7 +669,8 @@ def get_stop_zone_recommendations(
 
 @router.get("/admin/action-items", tags=["Admin"],
             dependencies=[Depends(require_role("ADMIN"))])
-def get_action_items(db: Session = Depends(get_db)):
+@limiter.limit(ADMIN_HEAVY_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+def get_action_items(request: Request, db: Session = Depends(get_db)):
     """
     Returns up to 3 prioritized action items derived from published stop zones
     and trip load factor data.
@@ -646,10 +681,7 @@ def get_action_items(db: Session = Depends(get_db)):
     P3 — Consolidation candidate: Low-demand zone with High trip-day coverage (>=60%)
     """
     PHT_OFFSET = timedelta(hours=8)
-    COVER_M    = 50.0
     MATCH_M    = 50.0
-    LAT_TOL    = 0.00045
-    LON_TOL    = 0.00060
 
     def _nearest_gt_local(lat: float, lon: float) -> Optional[str]:
         best_d, best_n = MATCH_M, None
@@ -674,34 +706,21 @@ def get_action_items(db: Session = Depends(get_db)):
             trip_day_map.setdefault(pht_day, []).append(trip.trip_id)
     total_trip_days = len(trip_day_map)
 
+    # Every candidate point is fetched once, on first use, instead of one
+    # bounding-box query per (zone, day, trip): the pattern
+    # /stop-zones/recommendations already uses (see _days_covered). The old
+    # per-query LIMIT 50 is not reproduced, for the same reason given there:
+    # coverage only asks whether ANY point is close enough, so the limit could
+    # only ever hide a qualifying point, never add one.
+    cover_cache: dict = {}
+
     def _coverage_pct(z_lat: float, z_lon: float) -> float:
         if not total_trip_days:
             return 0.0
-        days_covered = 0
-        for _day, trip_ids in trip_day_map.items():
-            hit = False
-            for tid in trip_ids:
-                if hit:
-                    break
-                candidates = (
-                    db.query(GPSLog.latitude, GPSLog.longitude)
-                    .filter(
-                        GPSLog.trip_id == tid,
-                        GPSLog.gps_quality_flag.in_([GPSQualityEnum.GOOD, GPSQualityEnum.ACCEPTABLE]),
-                        GPSLog.latitude  >= z_lat - LAT_TOL,
-                        GPSLog.latitude  <= z_lat + LAT_TOL,
-                        GPSLog.longitude >= z_lon - LON_TOL,
-                        GPSLog.longitude <= z_lon + LON_TOL,
-                    )
-                    .limit(50)
-                    .all()
-                )
-                for cand_lat, cand_lon in candidates:
-                    if haversine_m(z_lat, z_lon, float(cand_lat), float(cand_lon)) <= COVER_M:
-                        hit = True
-                        break
-            if hit:
-                days_covered += 1
+        if "points" not in cover_cache:
+            cover_cache["points"] = _cover_points(
+                sorted({tid for tids in trip_day_map.values() for tid in tids}), db)
+        days_covered = _days_covered(z_lat, z_lon, trip_day_map, cover_cache["points"])
         return (days_covered / total_trip_days * 100) if total_trip_days else 0.0
 
     items = []

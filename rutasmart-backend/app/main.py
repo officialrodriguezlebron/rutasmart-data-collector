@@ -2,7 +2,9 @@ from fastapi import FastAPI, Request, HTTPException, Depends, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
-from app.rate_limit import limiter, rate_limit_exceeded_handler
+from app.rate_limit import (
+    ADMIN_HEAVY_LIMIT, api_identity, api_limits_disabled, limiter, rate_limit_exceeded_handler,
+)
 from app.public_live import get_live_route_cached
 from sqlalchemy.orm import Session
 from datetime import datetime
@@ -473,7 +475,8 @@ async def import_trip_csv(file: UploadFile = File(...), db: Session = Depends(ge
 
 @app.get("/admin/aggregate", tags=["Admin"],
          dependencies=[Depends(require_role("ADMIN"))])
-def get_aggregate_dashboard(date: str = None, db: Session = Depends(get_db)):
+@limiter.limit(ADMIN_HEAVY_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+def get_aggregate_dashboard(request: Request, date: str = None, db: Session = Depends(get_db)):
     """Aggregate analytics across completed trips — single SQL aggregation, no ORM row scan."""
     from datetime import timedelta, date as dt_date, datetime
     from sqlalchemy import func, case as sa_case

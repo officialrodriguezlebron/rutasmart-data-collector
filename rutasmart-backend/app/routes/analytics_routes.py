@@ -23,7 +23,11 @@ from app.database import get_db
 from app.models.trip import Trip, TripStatusEnum
 from app.models.gps_log import GPSLog
 
-from app.rate_limit import limiter  # one shared instance; see app/rate_limit.py
+from app.rate_limit import (  # one shared instance; see app/rate_limit.py
+    ANALYTICS_LIMIT, ANALYTICS_RUN_ALL_LIMIT, HEAVY_ANALYTICS_LIMIT,
+    api_identity, api_limits_disabled, limiter,
+)
+from app.analytics_cache import cached_analytics, merged_version, trip_version
 
 # Malanday-Recto corridor bounding box (±0.05 degree buffer around corridor)
 CORRIDOR_LAT_MIN, CORRIDOR_LAT_MAX =  14.55,  14.75
@@ -192,7 +196,8 @@ def _cluster_to_dict(c) -> dict:
 # FastAPI matches routes in order — if /{trip_id}/run-all is registered first,
 # "merged" gets matched as a trip_id and returns 404.
 @router.get("/merged/run-all")
-@limiter.limit("5/minute")
+@limiter.limit(HEAVY_ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+@cached_analytics("merged/run-all", merged_version)
 def run_merged_analytics(
     request: Request,
     trip_ids: str = Query(..., description="Comma-separated trip IDs"),
@@ -318,7 +323,8 @@ def run_merged_analytics(
 
 
 @router.get("/merged/compare")
-@limiter.limit("5/minute")
+@limiter.limit(HEAVY_ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+@cached_analytics("merged/compare", merged_version)
 def run_merged_compare(
     request: Request,
     trip_ids: str = Query(..., description="Comma-separated trip IDs"),
@@ -490,7 +496,7 @@ def run_merged_compare(
 # ── Raw GPS logs (for heatmap visualization) ──────────────────────────────
 
 @router.get("/{trip_id}/logs", tags=["Analytics"])
-@limiter.limit("20/minute")
+@limiter.limit(ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
 def get_raw_logs(
     trip_id: str,
     request: Request,
@@ -531,7 +537,8 @@ def get_raw_logs(
 # ── 0. Data Pre-processing Pipeline Documentation ────────────────────────────
 
 @router.get("/{trip_id}/pipeline", tags=["Analytics"])
-@limiter.limit("20/minute")
+@limiter.limit(ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+@cached_analytics("pipeline", trip_version)
 def get_pipeline_report(
     trip_id: str,
     request: Request,
@@ -669,7 +676,7 @@ def get_pipeline_report(
     }
 
 @router.get("/{trip_id}/quality", response_model=GPSQualityResult)
-@limiter.limit("20/minute")
+@limiter.limit(ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
 def get_gps_quality(trip_id: str, request: Request, db: Session = Depends(get_db)):
     """
     GPS quality breakdown: GOOD / ACCEPTABLE / POOR counts and percentages.
@@ -688,7 +695,7 @@ def get_gps_quality(trip_id: str, request: Request, db: Session = Depends(get_db
 # ── 2. DBSCAN Stop Cluster Detection ──────────────────────────────────────────
 
 @router.get("/{trip_id}/dbscan", response_model=DBSCANResult)
-@limiter.limit("20/minute")
+@limiter.limit(ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
 def get_dbscan_clusters(
     trip_id: str,
     request: Request,
@@ -750,7 +757,7 @@ def get_dbscan_clusters(
 # ── 2b. DBSCAN + Kalman Filter (Enhanced Pipeline) ────────────────────────────
 
 @router.get("/{trip_id}/dbscan-kalman", response_model=DBSCANResult)
-@limiter.limit("20/minute")
+@limiter.limit(ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
 def get_dbscan_kalman(
     trip_id: str,
     request: Request,
@@ -801,7 +808,7 @@ def get_dbscan_kalman(
 # ── 2c. W-DBSCAN — Occupancy-Weighted Clustering ──────────────────────────────
 
 @router.get("/{trip_id}/wdbscan", response_model=DBSCANResult)
-@limiter.limit("20/minute")
+@limiter.limit(ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
 def get_wdbscan(
     trip_id: str,
     request: Request,
@@ -855,7 +862,7 @@ def get_wdbscan(
 # ── 3. Load Factor ─────────────────────────────────────────────────────────────
 
 @router.get("/{trip_id}/load-factor", response_model=LoadFactorResult)
-@limiter.limit("20/minute")
+@limiter.limit(ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
 def get_load_factor(trip_id: str, request: Request, db: Session = Depends(get_db)):
     """
     Load factor (occupancy / capacity × 100) broken down by time period.
@@ -886,7 +893,7 @@ def get_load_factor(trip_id: str, request: Request, db: Session = Depends(get_db
 # ── 4. Demand Intensity ────────────────────────────────────────────────────────
 
 @router.get("/{trip_id}/demand", response_model=DemandResult)
-@limiter.limit("20/minute")
+@limiter.limit(ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
 def get_demand(trip_id: str, request: Request, db: Session = Depends(get_db)):
     """
     Demand intensity distribution across Normal / Moderate / High / Critical.
@@ -910,7 +917,7 @@ def get_demand(trip_id: str, request: Request, db: Session = Depends(get_db)):
 # ── 5. Time Period Distribution ────────────────────────────────────────────────
 
 @router.get("/{trip_id}/time", response_model=TimeResult)
-@limiter.limit("20/minute")
+@limiter.limit(ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
 def get_time_distribution(trip_id: str, request: Request, db: Session = Depends(get_db)):
     """
     Log count per time period: Morning Peak / Midday / Afternoon Peak / Off-Peak.
@@ -931,7 +938,8 @@ def get_time_distribution(trip_id: str, request: Request, db: Session = Depends(
 
 
 @router.get("/{trip_id}/sensitivity", response_model=SensitivityResult)
-@limiter.limit("5/minute")
+@limiter.limit(HEAVY_ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+@cached_analytics("sensitivity", trip_version)
 def get_sensitivity_analysis(
     trip_id: str,
     request: Request,
@@ -977,7 +985,7 @@ def get_sensitivity_analysis(
 
 
 @router.get("/overlap/{trip_a_id}/{trip_b_id}", response_model=OverlapResult)
-@limiter.limit("10/minute")
+@limiter.limit(ANALYTICS_RUN_ALL_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
 def get_route_overlap(
     trip_a_id: str,
     trip_b_id: str,
@@ -1031,7 +1039,8 @@ def get_route_overlap(
 # ── 7. ML Cluster Evaluation (professor revision requirement) ──────────────────
 
 @router.get("/{trip_id}/evaluate", response_model=ClusterEvaluationOut)
-@limiter.limit("5/minute")
+@limiter.limit(HEAVY_ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+@cached_analytics("evaluate", trip_version)
 def evaluate_cluster_quality(
     trip_id: str,
     request: Request,
@@ -1167,7 +1176,8 @@ def evaluate_cluster_quality(
 # ── 8. Full Analytics Run ──────────────────────────────────────────────────────
 
 @router.get("/{trip_id}/run-all", response_model=FullAnalyticsResult)
-@limiter.limit("10/minute")
+@limiter.limit(ANALYTICS_RUN_ALL_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+@cached_analytics("run-all", trip_version)
 def run_all_analytics(
     trip_id: str,
     request: Request,
