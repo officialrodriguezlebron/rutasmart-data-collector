@@ -132,16 +132,16 @@ All comparisons ran on SQLite built from the **35,326 real coordinates**, split 
 
 | Suite | Before P1 | After |
 |---|---:|---:|
-| Backend (`pytest`) | 298 | **323 passed** (+25) |
+| Backend (`pytest`) | 298 | **324 passed** (+26) |
 | Frontend (`node --test`) | 35 | **46 passed** (+11) |
 | Frontend production build | passes | passes |
 | ESLint on changed files | – | no new problems (`StopZoneMap.jsx`'s one error and one warning are identical at HEAD) |
 
-**New backend tests (25):**
+**New backend tests (26):**
 - `test_p1_equivalence.py` (6): old vs new for preview ×2, publish, recommendations and action-items, plus fixed query counts.
-- `test_analytics_cache.py` (19):
+- `test_analytics_cache.py` (20):
   - cache behaviour: hit, equal to fresh, per-parameter keys, a new log or trip change changes the key, errors not cached, merged order, over-cap bypass, publish visible immediately, zero TTL
-  - concurrency: coalescing, the cap, the 503 timeout, eviction
+  - concurrency: coalescing, no DB connection held while waiting, the cap, the 503 timeout, eviction
   - limits: default values unchanged, user-keyed, two admins behind one IP, the off switch
 
 **New frontend tests (11)** (`utils/p1.test.js`):

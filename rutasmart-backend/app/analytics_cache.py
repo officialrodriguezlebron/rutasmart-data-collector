@@ -115,17 +115,22 @@ def zones_version(db, route_id: str, direction: Optional[str] = None) -> tuple:
 
 # ── Heavy-work cap ───────────────────────────────────────────────────────────
 
+def _release_connection(db) -> None:
+    """End the session's read transaction so its connection returns to the pool."""
+    if db is None:
+        return
+    try:
+        db.rollback()
+    except Exception:  # a broken connection is discarded by the pool anyway
+        pass
+
+
 def run_heavy(compute: Callable[[], object], db=None):
     """Run ``compute`` while holding one of the ANALYTICS_MAX_CONCURRENT slots."""
     if not heavy_slots.acquire(blocking=False):
         # Waiting: give the pooled DB connection back while we wait, so queued
-        # requests do not hold connections idle. The session reconnects on
-        # its next query; loaded objects are simply refreshed.
-        if db is not None:
-            try:
-                db.rollback()
-            except Exception:
-                pass
+        # requests do not hold connections idle.
+        _release_connection(db)
         if not heavy_slots.acquire(timeout=ANALYTICS_QUEUE_TIMEOUT_SECONDS):
             raise HTTPException(
                 status_code=503,
@@ -159,6 +164,12 @@ def cached_analytics(name: str, version: Callable[..., Optional[tuple]]):
             db = kwargs.get("db")
             params = {k: v for k, v in kwargs.items() if k not in ("db", "request")}
             ver = version(db, **params) if db is not None else None
+            # Hand the pooled connection back before waiting on the key lock
+            # or a heavy slot. Coalesced requests can wait for seconds, and
+            # each would otherwise hold a connection idle in a transaction,
+            # starving unrelated endpoints. The endpoint reconnects on its
+            # first query; the version reads above loaded nothing it reuses.
+            _release_connection(db)
             if ver is None:
                 return run_heavy(lambda: fn(*args, **kwargs), db)
             key = (name, tuple(sorted(params.items())), ver)

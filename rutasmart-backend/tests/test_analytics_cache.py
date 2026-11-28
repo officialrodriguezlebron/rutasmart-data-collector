@@ -181,6 +181,19 @@ def test_simultaneous_identical_misses_compute_once():
     assert len(calls) == 1
 
 
+def test_no_connection_is_held_while_waiting_for_the_cache(db, monkeypatch):
+    seen = []
+    real_get = ac.analytics_cache.get
+
+    def spying_get(key, compute):
+        seen.append(db.in_transaction())          # what a waiting request holds
+        return real_get(key, compute)
+
+    monkeypatch.setattr(ac.analytics_cache, "get", spying_get)
+    call_run_all(db, db.trip_ids[0])
+    assert seen == [False]
+
+
 def test_heavy_work_is_capped(monkeypatch):
     monkeypatch.setattr(ac, "heavy_slots", threading.BoundedSemaphore(2))
     running, peak, lock = [0], [0], threading.Lock()
