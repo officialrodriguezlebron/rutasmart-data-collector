@@ -1,8 +1,6 @@
 from fastapi import APIRouter, HTTPException, Depends, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 from datetime import datetime, timezone
 import uuid, csv, io, logging
 
@@ -14,7 +12,7 @@ from app.security import require_role
 
 logger  = logging.getLogger(__name__)
 router  = APIRouter(prefix="/trip", tags=["Trip Management"])
-limiter = Limiter(key_func=get_remote_address)
+from app.rate_limit import limiter  # one shared instance; see app/rate_limit.py
 
 
 # 🔹 START TRIP

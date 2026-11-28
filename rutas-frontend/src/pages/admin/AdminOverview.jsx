@@ -1,12 +1,10 @@
 import { useState, useEffect, useMemo, useCallback } from "react";
 import { Link } from "react-router-dom";
 
-import {
-  getAdminTrips, runMergedAll, getStopZoneRecommendations, MERGED_TRIP_LIMIT,
-} from "../../services/api";
+import { getPublishedStopsSummary, MERGED_TRIP_LIMIT } from "../../services/api";
 import { phtDateStr, phtTimeStr } from "../../utils/adminFormatters";
 import {
-  AdminPageHeader, SectionHeader, MetricCard,
+  AdminPageHeader, SectionHeader, MetricCard, useCorridorAnalytics,
   DataStatusBadge,
   EmptyState, UnavailableState, ErrorState,
   SkeletonMetrics,
@@ -117,127 +115,56 @@ function LoadBar({ name, pct, logCount, max }) {
 }
 
 export default function AdminOverview() {
-  const [trips, setTrips] = useState([]);
-  const [tripsErr, setTripsErr] = useState(null);
-  const [tripsLoading, setTripsLoading] = useState(true);
-
   const [direction, setDirection] = useState("ALL");
   const [range, setRange] = useState("ALL");
 
-  const [data, setData] = useState(null);
-  const [loadedFor, setLoadedFor] = useState(null);
-  const [error, setError] = useState(null);
-  const [fetchedAt, setFetchedAt] = useState(null);
+  /**
+   * Trips and the merged corridor come from the shared hook, the same one
+   * Map, Demand, Trips, Stop Zones and Research use. Overview used to keep
+   * its own copy of this logic and call /analytics/merged/run-all directly,
+   * outside the shared cache, so opening Overview recomputed a corridor the
+   * other pages had already computed. The selected trips and parameters are
+   * identical (utils/corridorSelection.js; see utils.test.js).
+   */
+  const a = useCorridorAnalytics({ direction, range });
+  const {
+    completed, activeCount, selected, sentTrips, truncated,
+    loading, tripsLoading, error, tripsErr, fetchedAt,
+  } = a;
+  const fresh = a.data;
 
   /** Reviewed passenger zones, counted per direction. */
   const [zoneCounts, setZoneCounts] = useState(null);
+  const [zoneToken, setZoneToken] = useState(0);
 
-  // Bumping this re-runs the fetches. The clock is pinned in state rather
-  // than read during render, so the relative date filter stays pure.
-  const [reloadToken, setReloadToken] = useState(0);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-
+  const corridorReload = a.reload;
   const reload = useCallback(() => {
-    // Safe here: this runs from a click, not from an effect body.
-    setTripsErr(null);
-    setTripsLoading(true);
-    setError(null);
-    setLoadedFor(null);
-    setNowMs(Date.now());
-    setReloadToken((n) => n + 1);
-  }, []);
-
-  // ── Trip list: filters and freshness derive from it ─────────────────────
-  useEffect(() => {
-    let cancelled = false;
-    getAdminTrips()
-      .then((r) => { if (!cancelled) setTrips(Array.isArray(r.data) ? r.data : []); })
-      .catch((e) => {
-        if (cancelled) return;
-        setTripsErr(e?.response?.status === 403
-          ? "This account is not authorised to read the trip list."
-          : "Could not reach the backend to load the trip list.");
-      })
-      .finally(() => { if (!cancelled) setTripsLoading(false); });
-    return () => { cancelled = true; };
-  }, [reloadToken]);
+    corridorReload();
+    setZoneToken((n) => n + 1);
+  }, [corridorReload]);
 
   // ── Reviewed passenger zones, both directions ───────────────────────────
   // Counted separately from the detection run on purpose: these are a
   // reviewed list, and the page's job is to keep the two apart.
+  //
+  // Only the counts are shown, so they come from one published-stops summary
+  // (one cheap read of the published zones) rather than two
+  // /stop-zones/recommendations calls, each of which scans every GPS log for
+  // trip-day coverage. recommendations returns exactly one entry per
+  // published zone, so the counts are the same.
   useEffect(() => {
     let cancelled = false;
-    Promise.all(ZONE_DIRECTIONS.map((d) =>
-      getStopZoneRecommendations(ROUTE_ID, d)
-        .then((r) => [d, (r.data?.zones ?? []).length])
-        .catch(() => [d, null])))
-      .then((pairs) => { if (!cancelled) setZoneCounts(Object.fromEntries(pairs)); });
-    return () => { cancelled = true; };
-  }, [reloadToken]);
-
-  const completed = useMemo(
-    () => trips.filter((t) => t.status === "COMPLETED"),
-    [trips],
-  );
-
-  const activeCount = useMemo(
-    () => trips.filter((t) => t.status === "ACTIVE").length,
-    [trips],
-  );
-
-  /** Completed trips matching the current filters, newest first. */
-  const selected = useMemo(() => {
-    const cfg = RANGES.find((r) => r.value === range);
-    let out = completed;
-
-    if (direction !== "ALL") out = out.filter((t) => t.direction === direction);
-
-    if (cfg?.days) {
-      const cutoff = nowMs - cfg.days * 86400000;
-      out = out.filter((t) => {
-        const ms = Date.parse(t.start_time + (t.start_time?.endsWith("Z") ? "" : "Z"));
-        return Number.isFinite(ms) && ms >= cutoff;
-      });
-    }
-    return out;
-  }, [completed, direction, range, nowMs]);
-
-  /** The merged call is capped server-side, so send the newest N. */
-  const sentTrips = useMemo(() => selected.slice(0, MERGED_TRIP_LIMIT), [selected]);
-  const truncated = selected.length > sentTrips.length;
-  const sentIds = useMemo(() => sentTrips.map((t) => t.trip_id).join(","), [sentTrips]);
-
-  useEffect(() => {
-    if (!sentIds) return;
-    let cancelled = false;
-    runMergedAll(sentIds.split(","))
+    getPublishedStopsSummary(ROUTE_ID)
       .then((r) => {
-        if (cancelled) return;
-        setData(r.data);
-        setError(null);
-        setFetchedAt(new Date());
-        setLoadedFor(sentIds);
+        const dirs = r.data?.directions ?? {};
+        const counts = Object.fromEntries(ZONE_DIRECTIONS.map((d) => [
+          d, dirs[d] ? (dirs[d].published ? Number(dirs[d].stop_zones) || 0 : 0) : null,
+        ]));
+        if (!cancelled) setZoneCounts(counts);
       })
-      .catch((e) => {
-        if (cancelled) return;
-        setData(null);
-        setError(
-          e?.response?.status === 404
-            ? "No recorded observations were found for the selected trips."
-            : e?.response?.status === 403
-              ? "This account is not authorised to run corridor analytics."
-              : "Analytics could not be computed for this selection.",
-        );
-        setLoadedFor(sentIds);
-      });
+      .catch(() => { if (!cancelled) setZoneCounts({}); });
     return () => { cancelled = true; };
-  }, [sentIds, reloadToken]);
-
-  /** True while the current selection has no result yet. */
-  const loading = Boolean(sentIds) && loadedFor !== sentIds;
-
-  /** The result on screen only counts if it belongs to this selection. */
-  const fresh = loadedFor === sentIds ? data : null;
+  }, [zoneToken]);
 
   // ── Derived figures ─────────────────────────────────────────────────────
   const quality = fresh?.gps_quality ?? null;

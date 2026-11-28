@@ -3,6 +3,7 @@ import { useParams } from "react-router-dom";
 import "./PublicDashboard.css";
 import StopZoneMap from "./StopZoneMap";
 import LiveRouteMap from "./LiveRouteMap";
+import { createVisibilityPoller } from "../utils/visibilityPoller";
 import {
   DIR_LABEL, statusFor, isStale, hasPosition, timeAgo,
 } from "./publicStatus";
@@ -91,11 +92,14 @@ export default function PublicDashboard() {
 
   useEffect(() => {
     deadRef.current = false;
-    fetchData();
-    const t = setInterval(fetchData, POLL_MS);
+    // Poll only while the tab is visible. A passenger tab left open in the
+    // background used to poll every 5 s indefinitely; now it stops when
+    // hidden and refreshes immediately when shown again.
+    const poller = createVisibilityPoller({ poll: fetchData, intervalMs: POLL_MS });
+    poller.start();
     return () => {
       deadRef.current = true;
-      clearInterval(t);
+      poller.stop();
     };
   }, [fetchData]);
 

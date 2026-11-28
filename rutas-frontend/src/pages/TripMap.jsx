@@ -28,6 +28,8 @@ import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../config/basemap";
 import "leaflet.heat";  // eager import — guarantees L.heatLayer exists before first render
 import { getRawLogs, runAllAnalytics } from "../services/api";
+import { filterLogsByQuality } from "../utils/logQuality";
+import { createLatestGate, isAbortError } from "../utils/latestRequest";
 import "./TripMap.css";
 
 // ── Default Leaflet icon URLs ─────────────────────────────────────────────
@@ -300,12 +302,14 @@ function ClusterNumber({ cluster }) {
 //  Main component
 // ══════════════════════════════════════════════════════════════════════════
 export default function TripMap({ tripId, onClose }) {
-  const [logs,        setLogs]        = useState([]);
+  // Every log of the trip (quality=all), fetched once per trip. The quality
+  // filter is applied in the browser below.
+  const [allLogs,     setAllLogs]     = useState([]);
+  const [overallLF,   setOverallLF]   = useState(null);
   const [clusterErr,  setClusterErr]  = useState(null);
   const [clusters,    setClusters]    = useState([]);
   const [loading,     setLoading]     = useState(true);
   const [error,       setError]       = useState(null);
-  const [stats,       setStats]       = useState(null);
 
   // Layer toggles
   const [showHeat,    setShowHeat]    = useState(true);
@@ -327,80 +331,98 @@ export default function TripMap({ tripId, onClose }) {
   const [mapZoom,         setMapZoom]         = useState(13);
 
   // ── Load data ──────────────────────────────────────────────────────────
+  // Depends on tripId only. It used to depend on the quality filter as well,
+  // so toggling all/good/poor re-ran /run-all (DBSCAN) for a result the
+  // filter does not affect, and re-downloaded logs the page already had.
+  // Stable for the component lifetime; created once.
+  const [gate] = useState(createLatestGate);
+  useEffect(() => () => gate.cancel(), [gate]);
+
   useEffect(() => {
     if (!tripId) return;
+    const { signal, isCurrent } = gate.begin();
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true); setError(null); setClusterErr(null);
 
-    const analyticsPromise = runAllAnalytics(tripId).catch(e => {
-      setClusterErr(
-        e.response?.data?.detail ||
-        "Cluster analysis failed — the trip may have too few logs."
-      );
+    const analyticsPromise = runAllAnalytics(tripId, 50, 5, { signal }).catch(e => {
+      if (isCurrent() && !isAbortError(e)) {
+        setClusterErr(
+          e.response?.data?.detail ||
+          "Cluster analysis failed — the trip may have too few logs."
+        );
+      }
       return null;
     });
 
-    Promise.all([getRawLogs(tripId, qualFilter), analyticsPromise])
+    Promise.all([getRawLogs(tripId, "all", { signal }), analyticsPromise])
       .then(([logsRes, analyticsRes]) => {
-        const raw = logsRes.data || [];
-        setLogs(raw);
-
-        const clusterList = analyticsRes?.data?.dbscan?.clusters || [];
-        setClusters(clusterList);
-
-        // ── Trip-level stats ────────────────────────────────────────────
-        const good = raw.filter(l => l.quality === "GOOD").length;
-        const acc  = raw.filter(l => l.quality === "ACCEPTABLE").length;
-        const poor = raw.filter(l => l.quality === "POOR").length;
-        const maxOcc = Math.max(...raw.map(l => l.occupancy ?? 0), 0);
-
-        const [[minLat, minLon], [maxLat, maxLon]] = CORRIDOR_BOUNDS;
-        const outOfCorridor = raw.filter(
-          l => l.lat < minLat || l.lat > maxLat ||
-               l.lon < minLon || l.lon > maxLon
-        ).length;
-
-        let distM = 0;
-        for (let i = 1; i < raw.length; i++) {
-          distM += haversineMeters(
-            [raw[i - 1].lat, raw[i - 1].lon],
-            [raw[i].lat, raw[i].lon]
-          );
-        }
-
-        // Two distinct quantities — see docs/load-factor-definitions.md.
-        //
-        // avgStopOcc: unweighted mean of the per-cluster load factor across the
-        // detected stop clusters. It covers dwell points only, not the whole
-        // trip, and weights a 3-point cluster the same as a 16-point one. It is
-        // therefore NOT the trip's load factor and must not be labelled as one.
-        const avgStopOcc = clusterList.length
-          ? clusterList.reduce((s, c) => s + (c.load_factor_pct || 0), 0) / clusterList.length
-          : 0;
-
+        if (!isCurrent()) return;
+        setAllLogs(logsRes.data || []);
+        setClusters(analyticsRes?.data?.dbscan?.clusters || []);
         // overallLF: the trip-level load factor the backend already computes —
-        // mean of occupancy / official_capacity across every GPS log. This is
-        // read straight from the run-all payload this component already
-        // fetches; nothing is recomputed on the client.
-        const overallLF = analyticsRes?.data?.load_factor?.overall?.avg_lf ?? null;
-
-        setStats({
-          total: raw.length,
-          good, acc, poor,
-          maxOcc,
-          clusters: clusterList.length,
-          trueStops: clusterList.filter(c => c.cluster_type === "TRUE_STOP").length,
-          queues:    clusterList.filter(c => c.cluster_type === "CREEPING_QUEUE").length,
-          moving:    clusterList.filter(c => c.cluster_type === "MOVING").length,
-          outOfCorridor,
-          distanceKm: distM / 1000,
-          avgStopOcc,
-          overallLF,
-        });
+        // mean of occupancy / official_capacity across every GPS log. Read
+        // straight from the run-all payload; nothing is recomputed here.
+        setOverallLF(analyticsRes?.data?.load_factor?.overall?.avg_lf ?? null);
       })
-      .catch(e => setError(e.response?.data?.detail || "Failed to load map data."))
-      .finally(() => setLoading(false));
-  }, [tripId, qualFilter]);
+      .catch(e => {
+        if (isCurrent() && !isAbortError(e)) setError(e.response?.data?.detail || "Failed to load map data.");
+      })
+      .finally(() => { if (isCurrent()) setLoading(false); });
+  }, [tripId, gate]);
+
+  /** The logs for the selected quality: same set and order the endpoint
+   *  returned for ?quality=good|poor (utils/logQuality.js). */
+  const logs = useMemo(() => filterLogsByQuality(allLogs, qualFilter), [allLogs, qualFilter]);
+
+  // ── Trip-level stats, from the logs on screen (as before) ──────────────
+  const stats = useMemo(() => {
+    // As before: no stats until a load has succeeded (none on a failed load).
+    if (!allLogs.length && (loading || error)) return null;
+    const raw = logs;
+    const clusterList = clusters;
+    const good = raw.filter(l => l.quality === "GOOD").length;
+    const acc  = raw.filter(l => l.quality === "ACCEPTABLE").length;
+    const poor = raw.filter(l => l.quality === "POOR").length;
+    const maxOcc = Math.max(...raw.map(l => l.occupancy ?? 0), 0);
+
+    const [[minLat, minLon], [maxLat, maxLon]] = CORRIDOR_BOUNDS;
+    const outOfCorridor = raw.filter(
+      l => l.lat < minLat || l.lat > maxLat ||
+           l.lon < minLon || l.lon > maxLon
+    ).length;
+
+    let distM = 0;
+    for (let i = 1; i < raw.length; i++) {
+      distM += haversineMeters(
+        [raw[i - 1].lat, raw[i - 1].lon],
+        [raw[i].lat, raw[i].lon]
+      );
+    }
+
+    // Two distinct quantities — see docs/load-factor-definitions.md.
+    //
+    // avgStopOcc: unweighted mean of the per-cluster load factor across the
+    // detected stop clusters. It covers dwell points only, not the whole
+    // trip, and weights a 3-point cluster the same as a 16-point one. It is
+    // therefore NOT the trip's load factor and must not be labelled as one.
+    const avgStopOcc = clusterList.length
+      ? clusterList.reduce((s, c) => s + (c.load_factor_pct || 0), 0) / clusterList.length
+      : 0;
+
+    return {
+      total: raw.length,
+      good, acc, poor,
+      maxOcc,
+      clusters: clusterList.length,
+      trueStops: clusterList.filter(c => c.cluster_type === "TRUE_STOP").length,
+      queues:    clusterList.filter(c => c.cluster_type === "CREEPING_QUEUE").length,
+      moving:    clusterList.filter(c => c.cluster_type === "MOVING").length,
+      outOfCorridor,
+      distanceKm: distM / 1000,
+      avgStopOcc,
+      overallLF,
+    };
+  }, [logs, clusters, overallLF, loading, error, allLogs.length]);
 
   // ── Derived: filtered logs for rendering ───────────────────────────────
   const filteredLogs = useMemo(() => logs.map(l => {

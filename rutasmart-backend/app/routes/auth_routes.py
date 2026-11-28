@@ -24,8 +24,6 @@ import secrets
 import uuid as _uuid
 from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.orm import Session
-from slowapi import Limiter
-from slowapi.util import get_remote_address
 
 from app.database import get_db
 from app.models.user import User, UserRole
@@ -37,7 +35,7 @@ from app.schemas.auth_schema import (
 )
 
 router  = APIRouter(prefix="/auth", tags=["Authentication"])
-limiter = Limiter(key_func=get_remote_address)
+from app.rate_limit import limiter  # one shared instance; see app/rate_limit.py
 
 ENV = os.getenv("ENV", "development").lower()
 

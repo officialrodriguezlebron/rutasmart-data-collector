@@ -1,0 +1,648 @@
+{
+ "all": [
+  {
+   "accuracy": 5.0,
+   "lat": 14.7,
+   "lon": 120.96,
+   "occupancy": 0,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 14.0,
+   "lat": 14.70429,
+   "lon": 120.96231,
+   "occupancy": 31,
+   "over_cap": true,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 63.0,
+   "lat": 14.70338,
+   "lon": 120.96182,
+   "occupancy": 10,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 42.0,
+   "lat": 14.70247,
+   "lon": 120.96133,
+   "occupancy": 23,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 21.0,
+   "lat": 14.70156,
+   "lon": 120.96084,
+   "occupancy": 2,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 70.0,
+   "lat": 14.70065,
+   "lon": 120.96035,
+   "occupancy": 15,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 9.0,
+   "lat": 14.70494,
+   "lon": 120.96266,
+   "occupancy": 12,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 58.0,
+   "lat": 14.70403,
+   "lon": 120.96217,
+   "occupancy": 25,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 37.0,
+   "lat": 14.70312,
+   "lon": 120.96168,
+   "occupancy": 4,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 16.0,
+   "lat": 14.70221,
+   "lon": 120.96119,
+   "occupancy": 17,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 65.0,
+   "lat": 14.7013,
+   "lon": 120.9607,
+   "occupancy": 30,
+   "over_cap": true,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 44.0,
+   "lat": 14.70039,
+   "lon": 120.96021,
+   "occupancy": 9,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 53.0,
+   "lat": 14.70468,
+   "lon": 120.96252,
+   "occupancy": 6,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 32.0,
+   "lat": 14.70377,
+   "lon": 120.96203,
+   "occupancy": 19,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 11.0,
+   "lat": 14.70286,
+   "lon": 120.96154,
+   "occupancy": 32,
+   "over_cap": true,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 60.0,
+   "lat": 14.70195,
+   "lon": 120.96105,
+   "occupancy": 11,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 39.0,
+   "lat": 14.70104,
+   "lon": 120.96056,
+   "occupancy": 24,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 18.0,
+   "lat": 14.70013,
+   "lon": 120.96007,
+   "occupancy": 3,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 27.0,
+   "lat": 14.70442,
+   "lon": 120.96238,
+   "occupancy": 0,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 6.0,
+   "lat": 14.70351,
+   "lon": 120.96189,
+   "occupancy": 13,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 55.0,
+   "lat": 14.7026,
+   "lon": 120.9614,
+   "occupancy": 26,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 34.0,
+   "lat": 14.70169,
+   "lon": 120.96091,
+   "occupancy": 5,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 13.0,
+   "lat": 14.70078,
+   "lon": 120.96042,
+   "occupancy": 18,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 22.0,
+   "lat": 14.70507,
+   "lon": 120.96273,
+   "occupancy": 15,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 71.0,
+   "lat": 14.70416,
+   "lon": 120.96224,
+   "occupancy": 28,
+   "over_cap": true,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 50.0,
+   "lat": 14.70325,
+   "lon": 120.96175,
+   "occupancy": 7,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 29.0,
+   "lat": 14.70234,
+   "lon": 120.96126,
+   "occupancy": 20,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 8.0,
+   "lat": 14.70143,
+   "lon": 120.96077,
+   "occupancy": 33,
+   "over_cap": true,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 57.0,
+   "lat": 14.70052,
+   "lon": 120.96028,
+   "occupancy": 12,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 66.0,
+   "lat": 14.70481,
+   "lon": 120.96259,
+   "occupancy": 9,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 45.0,
+   "lat": 14.7039,
+   "lon": 120.9621,
+   "occupancy": 22,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 24.0,
+   "lat": 14.70299,
+   "lon": 120.96161,
+   "occupancy": 1,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 73.0,
+   "lat": 14.70208,
+   "lon": 120.96112,
+   "occupancy": 14,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 52.0,
+   "lat": 14.70117,
+   "lon": 120.96063,
+   "occupancy": 27,
+   "over_cap": true,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 31.0,
+   "lat": 14.70026,
+   "lon": 120.96014,
+   "occupancy": 6,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 40.0,
+   "lat": 14.70455,
+   "lon": 120.96245,
+   "occupancy": 3,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 19.0,
+   "lat": 14.70364,
+   "lon": 120.96196,
+   "occupancy": 16,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 68.0,
+   "lat": 14.70273,
+   "lon": 120.96147,
+   "occupancy": 29,
+   "over_cap": true,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 47.0,
+   "lat": 14.70182,
+   "lon": 120.96098,
+   "occupancy": 8,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 26.0,
+   "lat": 14.70091,
+   "lon": 120.96049,
+   "occupancy": 21,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  }
+ ],
+ "good": [
+  {
+   "accuracy": 42.0,
+   "lat": 14.70247,
+   "lon": 120.96133,
+   "occupancy": 23,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 21.0,
+   "lat": 14.70156,
+   "lon": 120.96084,
+   "occupancy": 2,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 58.0,
+   "lat": 14.70403,
+   "lon": 120.96217,
+   "occupancy": 25,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 37.0,
+   "lat": 14.70312,
+   "lon": 120.96168,
+   "occupancy": 4,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 65.0,
+   "lat": 14.7013,
+   "lon": 120.9607,
+   "occupancy": 30,
+   "over_cap": true,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 44.0,
+   "lat": 14.70039,
+   "lon": 120.96021,
+   "occupancy": 9,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 53.0,
+   "lat": 14.70468,
+   "lon": 120.96252,
+   "occupancy": 6,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 60.0,
+   "lat": 14.70195,
+   "lon": 120.96105,
+   "occupancy": 11,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 18.0,
+   "lat": 14.70013,
+   "lon": 120.96007,
+   "occupancy": 3,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 27.0,
+   "lat": 14.70442,
+   "lon": 120.96238,
+   "occupancy": 0,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 6.0,
+   "lat": 14.70351,
+   "lon": 120.96189,
+   "occupancy": 13,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 34.0,
+   "lat": 14.70169,
+   "lon": 120.96091,
+   "occupancy": 5,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 13.0,
+   "lat": 14.70078,
+   "lon": 120.96042,
+   "occupancy": 18,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 22.0,
+   "lat": 14.70507,
+   "lon": 120.96273,
+   "occupancy": 15,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 50.0,
+   "lat": 14.70325,
+   "lon": 120.96175,
+   "occupancy": 7,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 29.0,
+   "lat": 14.70234,
+   "lon": 120.96126,
+   "occupancy": 20,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 57.0,
+   "lat": 14.70052,
+   "lon": 120.96028,
+   "occupancy": 12,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 66.0,
+   "lat": 14.70481,
+   "lon": 120.96259,
+   "occupancy": 9,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 45.0,
+   "lat": 14.7039,
+   "lon": 120.9621,
+   "occupancy": 22,
+   "over_cap": false,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 73.0,
+   "lat": 14.70208,
+   "lon": 120.96112,
+   "occupancy": 14,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 52.0,
+   "lat": 14.70117,
+   "lon": 120.96063,
+   "occupancy": 27,
+   "over_cap": true,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 19.0,
+   "lat": 14.70364,
+   "lon": 120.96196,
+   "occupancy": 16,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  },
+  {
+   "accuracy": 68.0,
+   "lat": 14.70273,
+   "lon": 120.96147,
+   "occupancy": 29,
+   "over_cap": true,
+   "quality": "GOOD"
+  },
+  {
+   "accuracy": 26.0,
+   "lat": 14.70091,
+   "lon": 120.96049,
+   "occupancy": 21,
+   "over_cap": false,
+   "quality": "ACCEPTABLE"
+  }
+ ],
+ "poor": [
+  {
+   "accuracy": 5.0,
+   "lat": 14.7,
+   "lon": 120.96,
+   "occupancy": 0,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 14.0,
+   "lat": 14.70429,
+   "lon": 120.96231,
+   "occupancy": 31,
+   "over_cap": true,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 63.0,
+   "lat": 14.70338,
+   "lon": 120.96182,
+   "occupancy": 10,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 70.0,
+   "lat": 14.70065,
+   "lon": 120.96035,
+   "occupancy": 15,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 9.0,
+   "lat": 14.70494,
+   "lon": 120.96266,
+   "occupancy": 12,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 16.0,
+   "lat": 14.70221,
+   "lon": 120.96119,
+   "occupancy": 17,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 32.0,
+   "lat": 14.70377,
+   "lon": 120.96203,
+   "occupancy": 19,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 11.0,
+   "lat": 14.70286,
+   "lon": 120.96154,
+   "occupancy": 32,
+   "over_cap": true,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 39.0,
+   "lat": 14.70104,
+   "lon": 120.96056,
+   "occupancy": 24,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 55.0,
+   "lat": 14.7026,
+   "lon": 120.9614,
+   "occupancy": 26,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 71.0,
+   "lat": 14.70416,
+   "lon": 120.96224,
+   "occupancy": 28,
+   "over_cap": true,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 8.0,
+   "lat": 14.70143,
+   "lon": 120.96077,
+   "occupancy": 33,
+   "over_cap": true,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 24.0,
+   "lat": 14.70299,
+   "lon": 120.96161,
+   "occupancy": 1,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 31.0,
+   "lat": 14.70026,
+   "lon": 120.96014,
+   "occupancy": 6,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 40.0,
+   "lat": 14.70455,
+   "lon": 120.96245,
+   "occupancy": 3,
+   "over_cap": false,
+   "quality": "POOR"
+  },
+  {
+   "accuracy": 47.0,
+   "lat": 14.70182,
+   "lon": 120.96098,
+   "occupancy": 8,
+   "over_cap": false,
+   "quality": "POOR"
+  }
+ ]
+}

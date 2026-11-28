@@ -1,6 +1,9 @@
 import axios from "axios";
 import { authService } from "./authService";
 import { tripService } from "./tripService.js";
+import { getOrCreateDeviceId } from "../utils/deviceId";
+import { createSharedRequest } from "../utils/sharedRequest";
+import { MERGED_TRIP_LIMIT } from "../utils/corridorSelection";
 
 const API = axios.create({
   baseURL: import.meta.env.VITE_API_URL,
@@ -133,29 +136,50 @@ export const endTrip   = (tripId) => API.post(`/trip/end-trip/${tripId}`);
 export const exportTrip = (tripId) => API.get(`/trip/export/${tripId}`, { responseType: "blob" });
 
 // ── GPS logging ────────────────────────────────────────────────────────────
-export const logGPS = (data) => API.post("/log/", data);
+// X-Device-Id lets the backend rate-limit each device separately instead of
+// putting every phone behind the same IP into one bucket. Authorisation still
+// comes from the session token; the header only chooses the bucket.
+const deviceHeaders = () => ({ "X-Device-Id": getOrCreateDeviceId() });
+
+/** Live point, one per 3 s tick. Unchanged endpoint. */
+export const logGPS = (data) => API.post("/log/", data, { headers: deviceHeaders() });
+
+/** Offline backlog: up to 100 points per request, per-record results. */
+export const logGPSBatch = (logs) =>
+  API.post("/log/batch", { logs }, { headers: deviceHeaders() });
 
 // ── Analytics ──────────────────────────────────────────────────────────────
-export const runAllAnalytics  = (tripId, eps = 50, minPts = 5) =>
-  API.get(`/analytics/${encodeURIComponent(tripId)}/run-all?eps_m=${eps}&min_samples=${minPts}`);
+export const runAllAnalytics  = (tripId, eps = 50, minPts = 5, config = {}) =>
+  API.get(`/analytics/${encodeURIComponent(tripId)}/run-all?eps_m=${eps}&min_samples=${minPts}`, config);
 export const runSensitivity   = (tripId) =>
   API.get(`/analytics/${tripId}/sensitivity`);
 export const runOverlap       = (tripAId, tripBId, eps = 75, minPts = 20) =>
   API.get(`/analytics/overlap/${tripAId}/${tripBId}?eps_m=${eps}&min_samples=${minPts}`);
-export const getRawLogs       = (tripId, quality = "all") =>
-  API.get(`/analytics/${tripId}/logs?quality=${quality}`);
+export const getRawLogs       = (tripId, quality = "all", config = {}) =>
+  API.get(`/analytics/${tripId}/logs?quality=${quality}`, config);
 
 // ── Admin ──────────────────────────────────────────────────────────────────
-export const getAdminTrips = () => API.get("/admin/trips");
+/**
+ * The admin trip list, shared by every admin page.
+ *
+ * Ten pages read it and the Trips page used to request it twice per visit.
+ * Callers that mount together now share one request, and the result is
+ * reused for 30 s. Pass { force: true } from an explicit Refresh. Deleting or
+ * importing a trip drops the shared copy.
+ */
+const sharedAdminTrips = createSharedRequest(() => API.get("/admin/trips"), { ttlMs: 30000 });
+export const getAdminTrips = ({ force = false } = {}) => sharedAdminTrips.get({ force });
+export const invalidateAdminTrips = () => sharedAdminTrips.invalidate();
 export const getAdminStats        = () => API.get("/admin/stats");
 export const getAggregateDashboard = () => API.get("/admin/aggregate");
-export const deleteTrip    = (tripId) => API.delete(`/admin/trip/${tripId}`);
+export const deleteTrip    = (tripId) =>
+  API.delete(`/admin/trip/${tripId}`).then((r) => { invalidateAdminTrips(); return r; });
 export const importTripCSV = (file) => {
   const fd = new FormData();
   fd.append("file", file);
   return API.post("/admin/import", fd, {
     headers: { "Content-Type": "multipart/form-data" },
-  });
+  }).then((r) => { invalidateAdminTrips(); return r; });
 };
   
 // ── Stop Zones ─────────────────────────────────────────────────────────────
@@ -163,6 +187,9 @@ export const publishStopZones  = (routeId, direction) =>
   API.post(`/admin/route/${routeId}/publish-stops?direction=${encodeURIComponent(direction)}`);
 export const getPublishedStops = (routeId, direction) =>
   API.get(`/admin/route/${routeId}/published-stops?direction=${encodeURIComponent(direction)}`);
+/** Both directions in one cheap read: { directions: { DIR: { published, stop_zones: <count> } } }. */
+export const getPublishedStopsSummary = (routeId) =>
+  API.get(`/admin/route/${routeId}/published-stops`);
 export const getStopZonePreview = (routeId, direction) =>
   API.get(`/admin/route/${routeId}/preview-stops?direction=${encodeURIComponent(direction)}`);
 
@@ -197,27 +224,27 @@ export const runMergedCompare = (tripIds, epsM = 50, minSamples = 5) =>
  *
  * The backend caps this at 50 trip ids per call.
  */
-export const MERGED_TRIP_LIMIT = 50;
+export { MERGED_TRIP_LIMIT };   // single definition: utils/corridorSelection.js
 
 export const runMergedAll = (tripIds, epsM = 50, minSamples = 5) =>
   API.get(`/analytics/merged/run-all?trip_ids=${encodeURIComponent(tripIds.join(","))}&eps_m=${epsM}&min_samples=${minSamples}`);
 
 // ── Per-trip research endpoints ──────────────────────────────────────────────
-export const getTripPipeline    = (tripId)                        => API.get(`/analytics/${encodeURIComponent(tripId)}/pipeline`);
-export const getTripSensitivity = (tripId)                        => API.get(`/analytics/${encodeURIComponent(tripId)}/sensitivity`);
+export const getTripPipeline    = (tripId, config = {})           => API.get(`/analytics/${encodeURIComponent(tripId)}/pipeline`, config);
+export const getTripSensitivity = (tripId, config = {})           => API.get(`/analytics/${encodeURIComponent(tripId)}/sensitivity`, config);
 /* The three clustering variants the Analytics Engine compares. They were
    the only analytics endpoints without a wrapper, so that page reached for
    raw fetch and ended up with its own data layer. */
-export const runTripDBSCAN = (tripId, epsM = 50, minSamples = 5) =>
-  API.get(`/analytics/${encodeURIComponent(tripId)}/dbscan?eps_m=${epsM}&min_samples=${minSamples}`);
+export const runTripDBSCAN = (tripId, epsM = 50, minSamples = 5, config = {}) =>
+  API.get(`/analytics/${encodeURIComponent(tripId)}/dbscan?eps_m=${epsM}&min_samples=${minSamples}`, config);
 
-export const runTripDBSCANKalman = (tripId, epsM = 50, minSamples = 5) =>
-  API.get(`/analytics/${encodeURIComponent(tripId)}/dbscan-kalman?eps_m=${epsM}&min_samples=${minSamples}`);
+export const runTripDBSCANKalman = (tripId, epsM = 50, minSamples = 5, config = {}) =>
+  API.get(`/analytics/${encodeURIComponent(tripId)}/dbscan-kalman?eps_m=${epsM}&min_samples=${minSamples}`, config);
 
-export const runTripWDBSCAN = (tripId, epsM = 50, minSamples = 5) =>
-  API.get(`/analytics/${encodeURIComponent(tripId)}/wdbscan?eps_m=${epsM}&min_samples=${minSamples}`);
+export const runTripWDBSCAN = (tripId, epsM = 50, minSamples = 5, config = {}) =>
+  API.get(`/analytics/${encodeURIComponent(tripId)}/wdbscan?eps_m=${epsM}&min_samples=${minSamples}`, config);
 
-export const getTripEvaluate    = (tripId, epsM = 50, minSamples = 5) =>
-  API.get(`/analytics/${encodeURIComponent(tripId)}/evaluate?eps_m=${epsM}&min_samples=${minSamples}`);
+export const getTripEvaluate    = (tripId, epsM = 50, minSamples = 5, config = {}) =>
+  API.get(`/analytics/${encodeURIComponent(tripId)}/evaluate?eps_m=${epsM}&min_samples=${minSamples}`, config);
 
 export default API;
