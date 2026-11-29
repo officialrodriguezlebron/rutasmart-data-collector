@@ -207,10 +207,12 @@ def test_naming_is_deterministic():
 # ── the shipped registry ─────────────────────────────────────────────────────
 
 def test_shipped_registry_counts():
+    """28 originally VERIFIED + 20 approved promotions (REVIEW -> VERIFIED)
+    + 2 approved coordinate corrections (REJECTED -> VERIFIED)."""
     statuses = [s.verification_status for s in csm.REGISTRY]
     assert len(statuses) == 90
     assert {k: statuses.count(k) for k in set(statuses)} == {
-        "VERIFIED": 28, "REVIEW": 40, "REJECTED": 11, "UNRESOLVED": 11}
+        "VERIFIED": 50, "REVIEW": 20, "REJECTED": 9, "UNRESOLVED": 11}
 
 
 def test_only_verified_unexcluded_records_are_candidates():
@@ -225,8 +227,8 @@ def test_only_verified_unexcluded_records_are_candidates():
     assert all(reason.strip() for reason in excluded.values())
 
 
-# The 25 VERIFIED coordinates the independent audit confirmed
-# (docs/HOTSPOT_COORDINATE_AUDIT.md). Only these may name a hotspot.
+# The eligible set, pinned exactly (docs/HOTSPOT_COORDINATE_AUDIT.md).
+# 1. The 25 VERIFIED coordinates the first independent audit confirmed.
 CONFIRMED_25 = {
     "STOP-VAL-003", "STOP-VAL-005", "STOP-VAL-006", "STOP-VAL-007", "STOP-VAL-009",
     "STOP-VAL-015", "STOP-VAL-017", "STOP-VAL-020", "STOP-VAL-021", "STOP-VAL-022",
@@ -234,12 +236,88 @@ CONFIRMED_25 = {
     "STOP-CAL-001", "STOP-CAL-004", "STOP-CAL-021", "STOP-MNL-001", "STOP-MNL-002",
     "STOP-MNL-006", "STOP-MNL-013", "STOP-MNL-015", "STOP-MNL-017", "STOP-MNL-022",
 }
+# 2. The 20 approved promotions: Google pin and OpenStreetMap agree, on the
+#    route, in field order (full inventory audit).
+PROMOTED_20 = {
+    "STOP-VAL-018", "STOP-VAL-027", "STOP-CAL-011", "STOP-CAL-025", "STOP-MNL-004",
+    "STOP-MNL-005", "STOP-MNL-007", "STOP-MNL-012", "STOP-MNL-014", "STOP-MNL-016",
+    "STOP-VAL-016", "STOP-VAL-019", "STOP-VAL-023", "STOP-VAL-026", "STOP-VAL-028",
+    "STOP-MAL-001", "STOP-MAL-005", "STOP-CAL-003", "STOP-CAL-006", "STOP-MNL-021",
+}
+# 3. The 2 approved high-confidence coordinate corrections.
+CORRECTED = {"STOP-CAL-023": (14.636014, 120.982279),   # LRT R. Papa station
+             "STOP-CAL-012": (14.647365, 120.983715)}   # Rizal Ave Ext x 7th Avenue
+ELIGIBLE = CONFIRMED_25 | PROMOTED_20 | set(CORRECTED)
+
 AUDIT_EXCLUDED = {"STOP-MNL-020", "STOP-VAL-029", "STOP-MAL-002"}
+# Medium-confidence corrections, deferred (PROPOSED_REVIEW): untouched, ineligible.
+DEFERRED_CORRECTIONS = {"STOP-MAL-004", "STOP-QC-002", "STOP-QC-005"}
+# Shown incorrect by the audit, no approved replacement coordinate.
+INCORRECT_NO_REPLACEMENT = {"STOP-VAL-014", "STOP-CAL-010", "STOP-CAL-022", "STOP-VAL-024"}
+# REVIEW records that were explicitly NOT promoted (examples named in the approval).
+NOT_PROMOTED = {"STOP-VAL-002", "STOP-CAL-009"}          # E. Pantaleon, McDonald's
 
 
-def test_eligible_set_is_exactly_the_25_independently_confirmed_stops():
-    assert {s.canonical_stop_id for s in csm.REGISTRY if s.eligible} == CONFIRMED_25
-    assert {s.canonical_stop_id for s in csm.CANDIDATES} == CONFIRMED_25
+def test_eligible_set_is_exactly_the_approved_47():
+    assert len(ELIGIBLE) == 47
+    assert not (CONFIRMED_25 & PROMOTED_20) and not (ELIGIBLE & AUDIT_EXCLUDED)
+    assert {s.canonical_stop_id for s in csm.REGISTRY if s.eligible} == ELIGIBLE
+    assert {s.canonical_stop_id for s in csm.CANDIDATES} == ELIGIBLE
+
+
+def _row(sid):
+    import csv
+    return next(r for r in csv.DictReader(open(csm.REGISTRY_FILE, encoding="utf-8-sig", newline=""))
+                if r["canonical_stop_id"] == sid)
+
+
+@pytest.mark.parametrize("sid", sorted(PROMOTED_20))
+def test_promoted_stop_is_verified_by_map_evidence_and_eligible(sid):
+    r, s = _row(sid), next(s for s in csm.REGISTRY if s.canonical_stop_id == sid)
+    assert s.eligible and r["verification_status"] == "VERIFIED"
+    assert r["coordinate_source"] == "MANUALLY_VERIFIED"        # existing registry term
+    assert "PROMOTED 2026-11-29" in r["verification_notes"]
+    assert "not field verification" in r["verification_notes"]  # no field claim
+    # A hotspot on the stop, in a direction it serves, is named after it.
+    d = MR if s.direction in ("BOTH", MR) else RM
+    m = name_hotspot(s.latitude, s.longitude, d, csm.CANDIDATES)
+    assert (m.band, m.canonical_stop_id, m.physical_location_id) == (BAND_NAMED, sid, sid)
+
+
+@pytest.mark.parametrize("sid", sorted(CORRECTED))
+def test_corrected_stop_has_the_approved_coordinate_and_names(sid):
+    r, s = _row(sid), next(s for s in csm.REGISTRY if s.canonical_stop_id == sid)
+    assert (s.latitude, s.longitude) == CORRECTED[sid]
+    assert s.eligible and r["verification_status"] == "VERIFIED"
+    assert r["coordinate_source"] == "MANUALLY_VERIFIED"
+    assert "COORDINATE CORRECTED 2026-11-29" in r["verification_notes"]
+    assert "not field verification" in r["verification_notes"]
+    m = name_hotspot(s.latitude, s.longitude, MR, csm.CANDIDATES)
+    assert (m.band, m.canonical_stop_id, m.physical_location_id) == (BAND_NAMED, sid, sid)
+
+
+@pytest.mark.parametrize("sid", sorted(DEFERRED_CORRECTIONS))
+def test_deferred_medium_confidence_corrections_are_untouched_and_ineligible(sid):
+    r, s = _row(sid), next(s for s in csm.REGISTRY if s.canonical_stop_id == sid)
+    assert r["verification_status"] in ("REJECTED", "UNRESOLVED")
+    assert not r["latitude"] and not r["longitude"]            # proposal NOT applied
+    assert not s.eligible
+
+
+@pytest.mark.parametrize("sid", sorted(INCORRECT_NO_REPLACEMENT | NOT_PROMOTED))
+def test_unapproved_records_stay_ineligible(sid):
+    s = next(s for s in csm.REGISTRY if s.canonical_stop_id == sid)
+    assert s.verification_status != "VERIFIED" and not s.eligible
+    assert sid not in {c.canonical_stop_id for c in csm.CANDIDATES}
+
+
+def test_proposed_coordinates_never_name_a_hotspot():
+    """A hotspot sitting exactly on a deferred proposal is not named after it."""
+    for sid, (lat, lon) in {"STOP-MAL-004": (14.665623, 120.984195),
+                            "STOP-QC-002": (14.626746, 120.983068),
+                            "STOP-QC-005": (14.626909, 120.978543)}.items():
+        for d in (MR, RM):
+            assert name_hotspot(lat, lon, d, csm.CANDIDATES).canonical_stop_id != sid
 
 
 def test_exactly_three_audit_exclusions_each_documented():
