@@ -95,8 +95,9 @@ def _build_row(log: GPSLogCreate, trip: Trip) -> GPSLog:
         logger.warning("Over capacity | trip=%s occ=%d cap=%d",
                        log.trip_id, log.occupancy_count, trip.official_capacity)
     if out_of_corridor:
-        logger.warning("Out-of-corridor GPS | trip=%s lat=%.5f lon=%.5f",
-                       log.trip_id, log.latitude, log.longitude)
+        # No coordinates in the log: the stored row (trip + seq) has them.
+        logger.warning("Out-of-corridor GPS | trip=%s seq=%s accuracy=%.1f quality=%s",
+                       log.trip_id, log.client_seq, log.accuracy, quality.value)
     return GPSLog(
         log_id=f"{log.trip_id}_{uuid.uuid4().hex[:6]}",
         trip_id=log.trip_id,
