@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import StopZonePublishPreview from "../../components/StopZonePublishPreview";
-import { dirLabel, phtDateStr, phtTimeStr, DEMAND_COLOR, PERIOD_COLOR } from "../../utils/adminFormatters";
+import { dirLabel, phtDateStr, phtTimeStr, DEMAND_COLOR, PERIOD_COLOR, hotspotLabel, HOTSPOT_LABEL_TONE } from "../../utils/adminFormatters";
+import { markerKind } from "../../utils/mapPresentation";
 import {
   AdminPageHeader, SectionHeader, MetricCard,
   DataStatusBadge, DataProvenanceNotice,
@@ -32,16 +33,29 @@ import "../AdminDashboard.css";
  * Publishing still runs through StopZonePublishPreview, unchanged. An
  * unreachable duplicate handlePublish() that no control called has been
  * removed; it was dead code and two of the file's ESLint errors.
+ *
+ * Every zone is named by hotspotLabel(), the formatter Demand Hotspots uses on
+ * the same merged run, so a zone and its hotspot always carry the same name
+ * (verified stop, "Near <stop>", "Along <road>" or the stable centroid label).
+ * The page is per direction: merging both sides of the corridor into one
+ * clustering run would mix two directions' demand into one set of zones.
  */
 
 const DIRECTIONS = [
-  { value: "ALL", label: "Both directions" },
-  { value: "MALANDAY-RECTO", label: "Malanday to Recto" },
-  { value: "RECTO-MALANDAY", label: "Recto to Malanday" },
+  { value: "MALANDAY-RECTO", label: "Malanday → Recto" },
+  { value: "RECTO-MALANDAY", label: "Recto → Malanday" },
 ];
 
+/** Type chip colours: verified-stop names read strongest, fallbacks muted. */
+const TYPE_TONE = {
+  verified: { color: "var(--rs-text)",   border: "var(--rs-border-strong, rgba(255,255,255,0.35))", dashed: false },
+  near:     { color: "var(--rs-text-2)", border: "var(--rs-border, rgba(255,255,255,0.22))",        dashed: false },
+  road:     { color: "var(--rs-text-2)", border: "var(--rs-border, rgba(255,255,255,0.22))",        dashed: true },
+  generic:  { color: "var(--rs-text-3)", border: "var(--rs-border, rgba(255,255,255,0.18))",        dashed: true },
+};
+
 export default function AdminStopZones() {
-  const [direction, setDirection] = useState("ALL");
+  const [direction, setDirection] = useState("MALANDAY-RECTO");
   const [showPreview, setShowPreview] = useState(false);
   const [published, setPublished] = useState(null);
 
@@ -201,7 +215,7 @@ export default function AdminStopZones() {
                   <thead>
                     <tr>
                       <th scope="col" className="rs-rank">#</th>
-                      <th scope="col">Cluster</th>
+                      <th scope="col">Zone</th>
                       <th scope="col" className="rs-num">Records</th>
                       <th scope="col" className="rs-num">Mean occ.</th>
                       <th scope="col" className="rs-num">Peak occ.</th>
@@ -215,12 +229,29 @@ export default function AdminStopZones() {
                     {a.rankedClusters.map((c, i) => (
                       <tr key={c.cluster_id}>
                         <td className="rs-rank">{i + 1}</td>
-                        <td>
-                          <span style={{ color: "var(--rs-text)" }}>Cluster {c.cluster_id}</span>
-                          <br />
-                          <span style={{ fontSize: 10.5, color: "var(--rs-text-3)" }}>
-                            {c.centroid_lat.toFixed(5)}, {c.centroid_lon.toFixed(5)}
-                          </span>
+                        <td style={{ minWidth: 220 }}>
+                          {(() => {
+                            const hl = hotspotLabel(c.canonical_stop_match, c);
+                            const { kind, type } = markerKind(hl);
+                            const tone = TYPE_TONE[kind];
+                            return (
+                              <>
+                                <span title={hl.detail} style={{
+                                  display: "block", fontSize: 13.5, fontWeight: 700,
+                                  color: HOTSPOT_LABEL_TONE[hl.tone] || "var(--rs-text)",
+                                }}>{hl.text}</span>
+                                <span style={{ display: "inline-flex", gap: 6, alignItems: "center", marginTop: 3, flexWrap: "wrap" }}>
+                                  <span style={{
+                                    fontSize: 10, fontWeight: 600, padding: "1px 7px", borderRadius: 999,
+                                    color: tone.color, border: `1px ${tone.dashed ? "dashed" : "solid"} ${tone.border}`,
+                                  }}>{type}</span>
+                                  <span style={{ fontSize: 10.5, color: "var(--rs-text-3)" }}>
+                                    {dirLabel(direction)} · C-{c.cluster_id} · {c.centroid_lat.toFixed(5)}, {c.centroid_lon.toFixed(5)}
+                                  </span>
+                                </span>
+                              </>
+                            );
+                          })()}
                         </td>
                         <td className="rs-num">{c.point_count.toLocaleString()}</td>
                         <td className="rs-num">{c.avg_occupancy.toFixed(1)}</td>

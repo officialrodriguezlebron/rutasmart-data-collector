@@ -134,7 +134,7 @@ const page = read("pages/admin/AdminMap.jsx");
 
 test("demand-tier colours are unchanged and still drive the marker fill", () => {
   assert.deepEqual(DEMAND_COLOR, { Normal: "#30d158", Moderate: "#ffd60a", High: "#ff9f0a", Critical: "#ff453a" });
-  assert.match(page, /fillColor=\{DEMAND_COLOR\[c\.demand_tier\]/);
+  assert.match(page, /fillColor: DEMAND_COLOR\[c\.demand_tier\]/);
 });
 
 test("markers sit on the DBSCAN centroid, never on a stop coordinate", () => {

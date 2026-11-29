@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { MapContainer, TileLayer, CircleMarker, Polyline, Popup, Tooltip, useMap } from "react-leaflet";
 import L from "leaflet";
@@ -7,6 +7,9 @@ import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../../config/basemap"
 import { getStopZoneRecommendations } from "../../services/api";
 import { CORRIDOR, RETURN_CORRIDOR } from "../../data/corridor";
 import { DEMAND_COLOR, hotspotLabel, HOTSPOT_LABEL_TONE } from "../../utils/adminFormatters";
+import { CLUSTER_HEAT_OPTIONS, LEGEND_SWATCH, clusterHeatPoints, hotspotOutline, markerKind } from "../../utils/mapPresentation";
+import HeatLayer from "../../components/map/HeatLayer";
+import MapLegend from "../../components/map/MapLegend";
 import {
   DataStatusBadge, DataProvenanceNotice,
   useCorridorAnalytics, DEF,
@@ -125,6 +128,12 @@ export default function AdminMap() {
   /** Lists open at PREVIEW_ROWS and expand on request, so the map and
       the figures stay above the fold. */
   const [expanded,   setExpanded]   = useState(false);
+  /** Map layers: calm by default (heat + hotspots + corridor). */
+  const [showHeat,   setShowHeat]   = useState(true);
+  const [showHotspots, setShowHotspots] = useState(true);
+  const [showCorridor, setShowCorridor] = useState(true);
+  /** The hotspot whose popup is open; the others dim while it is. */
+  const [selectedId, setSelectedId] = useState(null);
 
   // Corridor figures, per GPS log record.
   const a = useCorridorAnalytics({ direction, range: "ALL" });
@@ -192,9 +201,12 @@ export default function AdminMap() {
    * detection run, NOT from the published zone list, and the two are not
    * expected to agree in count or position.
    */
-  const hotspots = (a.dbscan?.clusters ?? []).filter(
+  const hotspots = useMemo(() => (a.dbscan?.clusters ?? []).filter(
     c => c.centroid_lat != null && c.centroid_lon != null
-  );
+  ), [a.dbscan]);
+  /** Demand heat per hotspot: passenger-observations (mean occupancy ×
+      readings), capped at the 95th percentile. Visual only. */
+  const heatPoints = useMemo(() => clusterHeatPoints(hotspots), [hotspots]);
 
   /**
    * Severity order, so the five rows shown by default are the five worth
@@ -298,6 +310,18 @@ export default function AdminMap() {
               </div>
             ) : (
               <>
+                <div className="admin-map-layers" role="group" aria-label="Map layers">
+                  {[
+                    ["Demand heat", showHeat, setShowHeat],
+                    ["Hotspots", showHotspots, setShowHotspots],
+                    ["Corridor", showCorridor, setShowCorridor],
+                  ].map(([label, on, set]) => (
+                    <button key={label} type="button" aria-pressed={on}
+                      className={`admin-map-layer${on ? " is-on" : ""}`} onClick={() => set(!on)}>
+                      {label}
+                    </button>
+                  ))}
+                </div>
                 <MapContainer
                   key={direction}
                   center={[14.65, 120.97]}
@@ -310,31 +334,51 @@ export default function AdminMap() {
                   <BoundsFitter zones={hotspots} />
                   <FlyToController target={flyTarget} />
 
-                  <Polyline positions={corridorPath} color={corridorColor} opacity={0.55} weight={2.5} />
+                  {showCorridor && (
+                    <Polyline positions={corridorPath} pathOptions={{ color: corridorColor, opacity: selectedId != null ? 0.25 : 0.5, weight: 2.5 }} />
+                  )}
+
+                  <HeatLayer points={heatPoints} options={CLUSTER_HEAT_OPTIONS} visible={showHeat} />
 
                   {/* Detected hotspots: filled circles, coloured by demand
                       tier. Radius carries point count so a busier hotspot
                       reads as larger, but colour is the tier. */}
-                  {hotspots.map(c => {
+                  {showHotspots && hotspots.map(c => {
                     /* The marker sits on the DBSCAN centroid. The label only
                        names it; the verified stop's coordinate is never used
                        to place it. */
                     const hl = hotspotLabel(c.canonical_stop_match, c);
+                    /* Solid outline: a verified stop names it. Dashed: road
+                       or generic hotspot, which must not read as a stop. */
+                    const { kind, type } = markerKind(hl);
+                    const outline = hotspotOutline(kind);
+                    const selected = selectedId === c.cluster_id;
+                    const dim = selectedId != null && !selected;
                     return (
                     <CircleMarker
                       key={`hs-${c.cluster_id}`}
                       center={[c.centroid_lat, c.centroid_lon]}
-                      radius={9}
-                      fillOpacity={0.85}
-                      fillColor={DEMAND_COLOR[c.demand_tier] || "#8e9ab0"}
-                      color="rgba(0,0,0,0.35)"
-                      weight={1}
+                      radius={selected ? 11 : 8}
+                      /* pathOptions (not loose props): react-leaflet updates
+                         only these after creation, so selection restyles. */
+                      pathOptions={{
+                        fillColor: DEMAND_COLOR[c.demand_tier] || "#8e9ab0",
+                        fillOpacity: dim ? 0.2 : 0.85,
+                        opacity: dim ? 0.35 : 1,
+                        color: selected ? "#ffffff" : "rgba(229,231,235,0.9)",
+                        weight: selected ? 3 : outline.weight,
+                        dashArray: selected ? null : outline.dashArray,
+                      }}
+                      eventHandlers={{
+                        popupopen: () => setSelectedId(c.cluster_id),
+                        popupclose: () => setSelectedId(id => (id === c.cluster_id ? null : id)),
+                      }}
                     >
                       <Tooltip direction="top" offset={[0, -8]}>{hl.text}</Tooltip>
                       <Popup className="admin-map-popup">
                         <div className="admin-map-popup-inner">
                           <div className="admin-map-popup-name">{hl.text}</div>
-                          <div className="admin-map-popup-id">Detected hotspot {c.cluster_id}</div>
+                          <div className="admin-map-popup-id">{type} · Detected hotspot {c.cluster_id}</div>
                           <div style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
                             <span style={{
                               background: (DEMAND_COLOR[c.demand_tier] || "#8e9ab0") + "28",
@@ -406,6 +450,14 @@ export default function AdminMap() {
                     Marker colors show demand intensity at detected hotspots. A hotspot&rsquo;s tier
                     is based on its highest recorded passenger count.
                   </p>
+                  <MapLegend
+                    className="rs-maplegend--inline"
+                    heat={showHeat ? "cluster" : null}
+                    items={[
+                      { key: "named", label: "Hotspot named by a verified stop (solid outline)", swatch: LEGEND_SWATCH.named },
+                      { key: "fallback", label: "Road / unnamed hotspot (dashed outline)", swatch: LEGEND_SWATCH.fallback },
+                    ]}
+                  />
                 </div>
               </>
             )}

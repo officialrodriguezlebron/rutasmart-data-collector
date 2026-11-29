@@ -417,24 +417,37 @@
 .rs-banner-warn { background: #fff3e0; color: #e65100; border-color: #ffe0b2; }
 .rs-banner-info { background: #f3e5f5; color: #4a148c; border-color: #e1bee7; }
 
-/* Cluster number bubble (DivIcon) */
-.rs-cluster-label { background: transparent !important; border: none !important; }
-
-.rs-cluster-bubble {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+/* Hotspot names: a compact permanent label (name only) for the few strongest
+   hotspots, a fuller hover tooltip for the rest. */
+.leaflet-tooltip.rs-hotspot-label {
+  padding: 2px 7px;
   font-size: 11px;
-  font-weight: 800;
-  color: white;
-  border: 2px solid white;
-  box-shadow: 0 2px 6px rgba(0,0,0,0.30);
-  font-family: "DM Sans", -apple-system, sans-serif;
-  pointer-events: none;
+  font-weight: 600;
+  max-width: 190px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 6px;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.28);
 }
+.leaflet-tooltip.rs-stop-label {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  color: #4c1d95;
+  border-radius: 5px;
+}
+
+/* One clean popup for the selected hotspot. */
+.rs-hotspot-popup .leaflet-popup-content { margin: 10px 12px; line-height: 1.45; }
+.rs-pop-name { font-size: 14px; font-weight: 800; color: #111827; margin-bottom: 2px; }
+.rs-pop-type { font-size: 11px; color: #6b7280; margin-bottom: 7px; }
+.rs-pop-demand { font-size: 12px; color: #111827; margin-bottom: 4px; }
+.rs-pop-tier {
+  display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 5px;
+  color: #fff; font-size: 10.5px; font-weight: 700;
+}
+.rs-pop-meta { font-size: 11.5px; color: #374151; }
+.rs-pop-sub { font-size: 10.5px; color: #9ca3af; margin-top: 6px; border-top: 1px solid #eee; padding-top: 5px; }
 
 /* Animated cluster pulse for TRUE_STOPs (subtle attention-getter) */
 .leaflet-interactive {

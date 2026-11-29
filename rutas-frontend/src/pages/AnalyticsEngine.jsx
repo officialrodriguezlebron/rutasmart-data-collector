@@ -14,6 +14,7 @@ import { fetchMergedCorridor } from "../components/admin";
 import { createLatestGate, isAbortError } from "../utils/latestRequest";
 import { hotspotLabel } from "../utils/adminFormatters";
 import { DIRECTION_OPTIONS, MR, tripsForAggregate } from "../utils/tripMapData";
+import { createPortal } from "react-dom";
 import TripMap from "./TripMap";
 import "./AnalyticsEngine.css";
 
@@ -1451,17 +1452,21 @@ export default function AnalyticsEngine() {
       </div>
 
       {/* Heatmap modal */}
-      {showMap && tripId.trim() && (
+      {/* Portalled to <body> (as on the Trips page): rendered inline, the
+          full-screen overlay was trapped under the admin shell, which then
+          covered its left edge on desktop and half the map on mobile. */}
+      {showMap && tripId.trim() && createPortal(
         <TripMap
           tripId={tripId.trim()}
           direction={tripList.find(t => t.trip_id === tripId.trim())?.direction}
           onClose={() => setShowMap(false)}
-        />
+        />,
+        document.body,
       )}
 
       {/* By Day / All Trips map: the merged run's own clusters (already named
           by the backend) over the GPS of exactly the trips it merged. */}
-      {showDayMap && aggData && !aggData.empty && data?.dbscan && (
+      {showDayMap && aggData && !aggData.empty && data?.dbscan && createPortal(
         <TripMap
           tripIds={aggData.source_trips}
           direction={aggData.direction}
@@ -1469,7 +1474,8 @@ export default function AnalyticsEngine() {
           overallLF={data.load_factor?.overall?.avg_lf ?? null}
           title={aggData.mode === "day" ? `Day Map · ${aggData.date}` : "All Trips Map"}
           onClose={() => setShowDayMap(false)}
-        />
+        />,
+        document.body,
       )}
 
     </div>
