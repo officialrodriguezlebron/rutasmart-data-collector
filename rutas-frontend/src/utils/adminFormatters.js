@@ -78,10 +78,13 @@ export function hotspotLabel(match) {
       alternative: match.alternative_stop_name || null,
       contested: Boolean(match.contested),
       tone: named ? "named" : "near",
+      // Shared physical place across directions; the backend sets it for
+      // NAMED only, and it is passed through, never inferred here.
+      physicalLocationId: named ? (match.physical_location_id || null) : null,
     };
   }
   return { band: HOTSPOT_BAND.UNNAMED, text: UNNAMED_HOTSPOT_LABEL, detail: null,
-           alternative: null, contested: false, tone: "unnamed" };
+           alternative: null, contested: false, tone: "unnamed", physicalLocationId: null };
 }
 
 /* Colour for the three bands. Deliberately NOT the demand-tier palette:

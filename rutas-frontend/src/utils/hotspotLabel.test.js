@@ -59,6 +59,28 @@ test("missing, malformed or obsolete payloads never show a stale name", () => {
   }
 });
 
+test("a named hotspot passes its shared physical identity through", () => {
+  assert.equal(hotspotLabel({ ...named, physical_location_id: "STOP-VAL-005" }).physicalLocationId, "STOP-VAL-005");
+});
+
+test("near and unnamed hotspots never carry a physical identity", () => {
+  // even if a payload wrongly included one, only NAMED may assert identity
+  assert.equal(hotspotLabel({ ...named, band: "NEAR", physical_location_id: "STOP-VAL-005" }).physicalLocationId, null);
+  assert.equal(hotspotLabel({ band: "UNNAMED", physical_location_id: "STOP-VAL-005" }).physicalLocationId, null);
+  assert.equal(hotspotLabel(null).physicalLocationId, null);
+});
+
+test("opposite-direction hotspots at one place share identity, not analytics", () => {
+  const mr = { cluster_id: 4, centroid_lat: 14.7178, point_count: 30, avg_occupancy: 10,
+    canonical_stop_match: { ...named, physical_location_id: "STOP-VAL-005", distance_m: 35 } };
+  const rm = { cluster_id: 2, centroid_lat: 14.7171, point_count: 30, avg_occupancy: 20,
+    canonical_stop_match: { ...named, physical_location_id: "STOP-VAL-005", distance_m: 42 } };
+  const [a, b] = [mr, rm].map((c) => hotspotLabel(c.canonical_stop_match));
+  assert.equal(a.physicalLocationId, b.physicalLocationId);
+  assert.notEqual(mr.centroid_lat, rm.centroid_lat);        // two records, untouched
+  assert.notEqual(mr.avg_occupancy, rm.avg_occupancy);
+});
+
 test("the old misleading label is gone from every source file", () => {
   const hits = [];
   const walk = (dir) => {

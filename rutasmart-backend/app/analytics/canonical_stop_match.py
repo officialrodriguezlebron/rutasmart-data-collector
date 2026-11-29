@@ -52,6 +52,16 @@ Honesty rules (a nearest record is not automatically the right stop)
     physical place and collapse to one candidate (lowest id), so a duplicate
     can never create a tie with itself.
 
+Physical identity across directions
+-----------------------------------
+The registry already holds ONE row per physical place (sightings from both
+directions merged into a BOTH row), so canonical_stop_id is the physical
+location identity. A NAMED hotspot carries physical_location_id = that id.
+Opposite-direction hotspots that share it are the same place, yet remain
+separate analytical records: separate clusters, centroids, demand, load
+factor and timestamps. Nothing is merged across directions, and no identity
+is inferred from proximity alone, from NEAR, from ties or from contests.
+
 Pure and deterministic: no database, no network, no randomness; ties in
 distance break on canonical_stop_id.
 """
@@ -193,6 +203,14 @@ class CanonicalStopMatch:
     alternative_stop_name: Optional[str] = None  # set when effectively tied
     contested: bool = False
     reason: str = ""
+    # Shared geographic identity across directions. Set ONLY when the hotspot
+    # IS this physical stop (NAMED): a Malanday -> Recto hotspot and a
+    # Recto -> Malanday hotspot that both resolve NAMED to the same canonical
+    # stop share this id, while staying separate analytical records with
+    # their own centroids and demand. NEAR, tied, contested and UNNAMED
+    # hotspots get None, so no shared identity is ever inferred from a
+    # weaker or ambiguous relationship.
+    physical_location_id: Optional[str] = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -229,7 +247,8 @@ def name_hotspot(lat: Any, lon: Any, direction: Optional[str],
     if d0 <= NAME_M and not tied:
         return CanonicalStopMatch(
             BAND_NAMED, best.canonical_name, best.canonical_stop_id, best.canonical_name,
-            reason="%.0f m from verified stop (within %.0f m)" % (d0, NAME_M), **base)
+            reason="%.0f m from verified stop (within %.0f m)" % (d0, NAME_M),
+            physical_location_id=best.canonical_stop_id, **base)
     if tied:
         reason = ("%s (%.0f m) and %s (%.0f m) are effectively equally close"
                   % (best.canonical_stop_id, d0, runner.canonical_stop_id, d1))
@@ -258,6 +277,7 @@ def name_hotspots(centroids: Sequence[Tuple[Any, Any]], direction: Optional[str]
         for i in idxs[1:]:
             m = out[i]
             m.band, m.contested = BAND_NEAR, True
+            m.physical_location_id = None          # only the nearest IS the stop
             m.display_name = "Near %s" % m.canonical_name
             m.reason += "; a nearer hotspot already carries this name"
     return out

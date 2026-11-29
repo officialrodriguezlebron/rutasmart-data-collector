@@ -104,7 +104,71 @@ The old path, `app/analytics/field_stop_match.py`, matched against `app/data/fie
 
 **Unreviewed names.** The old file also asserted names the canonical review never verified. Examples include "Karuhatan Public Market", "SM Center Valenzuela", "Asia Trust Bank", "Isetann" and "LRT Papa Station".
 
-## 6. Recommended follow-up (not done here)
+## 6. Why each remaining hotspot is unnamed
+
+The old label "Detected hotspot · No nearby field stop identified" no longer exists. Every hotspot is now NAMED, NEAR, or "Unnamed demand hotspot".
+
+To separate data problems from genuinely unnamed places, every UNNAMED hotspot was classified by what lies within 150 m of it.
+
+- **Data:** the real-coordinates fixture (35,326 real corridor coordinates, 11 recording sessions) run through the actual `/analytics/merged/run-all` handler per direction.
+- **Script:** read-only, `scratchpad/audit/diagnose_unnamed.py`.
+- **Scope:** production hotspots could not be inspected (no admin access), but the fixture uses the same real coordinates.
+
+| Cause | Malanday → Recto | Recto → Malanday | Type |
+|---|---:|---:|---|
+| **Excluded stop within 150 m** | 1 (hotspot 16: STOP-MNL-020, 36 m) | 1 (hotspot 5: STOP-MAL-002, 6 m) | data: unconfirmed or discrepant coordinate |
+| **Eligible stop recorded only for the other direction** | 0 | 2 (hotspot 3: STOP-CAL-004, 90 m; hotspot 7: STOP-VAL-017, 137 m) | direction applicability |
+| **REVIEW stop's unverified candidate pin within 150 m** | 13 | 6 | verification gap |
+| **Nothing in the registry within 150 m** | 9 | 6 | genuinely unnamed demand hotspot |
+| **Total unnamed** | 23 of 33 | 15 of 21 | |
+
+**Direction applicability.** Both of those stops are more than 75 m away, so even an opposite-direction match would give only "Near".
+
+**Verification gap.** Some REVIEW candidate pins sit within 10 m of a hotspot: STOP-VAL-014 (9 m) and STOP-CAL-009 (10 m). Verifying the REVIEW stops is the main way to name more hotspots. None of these pins is used for naming.
+
+**No unnamed hotspot is caused by a bad coordinate among the 25 eligible stops.** Their distance to the nearest hotspot centroid ranges from 11 m to over 800 m. That spread reflects where demand clusters form, not coordinate error: section 3 shows every eligible coordinate within 47 m of its independent OpenStreetMap reference.
+
+### Coordinates that remain questionable
+
+| Stop ID | Current coordinate | Evidence | Expected / observed | Discrepancy | Confidence | Recommended action |
+|---|---|---|---|---|---|---|
+| STOP-MNL-020 | 14.607230, 120.985889 | OSM: on P. Paredes St (3 m); nearest Quezon Blvd segment 292 m; streets do not cross within 300 m | The named junction is not at this point | ~290 m from the named road | High that the coordinate does not match its name | Field or manual check; keep excluded |
+| STOP-MAL-002 | 14.669652, 120.982412 | No OSM feature within 300 m. A Recto → Malanday hotspot lies 6 m away, which is consistent with a real stop but is not an independent check of the name | Unconfirmed | n/a | Low–medium | Field check; keep excluded until confirmed |
+| STOP-VAL-029 | 14.681535, 120.978816 | No OSM feature named "Bread of Life"; the nearest place of worship is a different church, 224 m away | Unconfirmed | n/a | Low | Field check; keep excluded until confirmed |
+
+None of these coordinates was moved, and no hotspot centroid was changed.
+
+## 7. Same physical place, opposite directions
+
+**No new entity or schema is needed.**
+- The registry already has exactly one row per physical place: `canonical_stop_id` is unique.
+- All 57 BOTH rows carry sightings from both directions (`directional_observations`, e.g. `MR#28 RM#44`).
+- Same-place records from opposite directions were merged when the registry was built (STOP-VAL-030 = U028 + U089).
+- Hotspots are computed per request and never stored.
+
+`canonical_stop_id` is therefore the physical location identity.
+
+**How identity is attached.** A NAMED hotspot (within 75 m, not tied, not contested) carries `physical_location_id = canonical_stop_id` in its `canonical_stop_match`. An opposite-direction hotspot NAMED after the same stop carries the same id. Both remain separate records, each with its own:
+- cluster id and centroid
+- point count
+- occupancy, load factor, tier and period
+- timestamps
+
+Nothing is merged across directions, and DBSCAN still runs per selection exactly as before.
+
+**Identity is never inferred from:**
+- **proximity alone:** two unnamed hotspots near each other get none
+- **"Near":** NEAR hotspots get none
+- **ties or contested names**
+- **a directional stop matched from the opposite direction**
+
+**On this data**, five opposite-direction hotspot pairs sit within 75 m of each other. None shares a NAMED verified stop:
+- in each pair, both hotspots are unnamed or one is "Near";
+- two pairs have the same REVIEW candidate within 150 m of both hotspots (STOP-VAL-027 and STOP-VAL-014).
+
+Verifying those stops is what would give each pair a shared identity. No identity was invented for them.
+
+## 8. Recommended follow-up (not done here)
 
 1. **STOP-MNL-020:** check the junction in the field, or by hand. If a correct coordinate is recorded as MANUALLY_VERIFIED, remove the exclusion entry.
 2. **STOP-VAL-029 and STOP-MAL-002:** confirm in the field. Once a stop is confirmed, remove its entry from `canonical_stop_exclusions.json`. No code change is needed.

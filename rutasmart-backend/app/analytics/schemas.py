@@ -42,6 +42,10 @@ class CanonicalStopMatchOut(BaseModel):
     alternative_stop_name:     Optional[str]   = None
     contested:                 bool            = False
     reason:                    str             = ""
+    # Shared physical identity across directions (the canonical stop id),
+    # set only for NAMED. Opposite-direction hotspots with the same id are
+    # the same place; their analytics stay separate.
+    physical_location_id:      Optional[str]   = None
 
 
 class StopClusterOut(BaseModel):
