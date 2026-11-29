@@ -12,7 +12,7 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 
 # ── Connection pool configuration ────────────────────────────────────────────
 # Railway PostgreSQL free tier allows 25 simultaneous connections.
-# Default SQLAlchemy pool_size=5, max_overflow=10 → up to 15 connections, safe.
+# pool_size=5 + max_overflow=5 → at most 10 connections per process, safe.
 # pool_pre_ping=True tests each connection before handing it to a request,
 # preventing "connection closed" errors after Railway's idle-connection eviction.
 # pool_recycle=300 drops connections older than 5 minutes so they don't go stale.

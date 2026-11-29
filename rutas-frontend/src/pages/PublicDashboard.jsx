@@ -4,6 +4,7 @@ import "./PublicDashboard.css";
 import StopZoneMap from "./StopZoneMap";
 import LiveRouteMap from "./LiveRouteMap";
 import { createVisibilityPoller } from "../utils/visibilityPoller";
+import { fetchWithTimeout } from "../utils/httpRetry";
 import {
   DIR_LABEL, statusFor, isStale, hasPosition, timeAgo,
 } from "./publicStatus";
@@ -75,9 +76,15 @@ export default function PublicDashboard() {
     inFlight.current = true;
     setUpdating(true);
     try {
-      const res = await fetch(`${API}/public/route/${routeId}`);
-      if (!res.ok) throw new Error(`Server error ${res.status}`);
-      const json = await res.json();
+      // 10 s timeout (R7). Without it one hung request kept inFlight set
+      // and silently stopped every later poll; now it fails, finally{}
+      // clears the guard, and the next tick polls normally.
+      const json = await fetchWithTimeout(`${API}/public/route/${routeId}`, {
+        read: (res) => {
+          if (!res.ok) throw new Error(`Server error ${res.status}`);
+          return res.json();
+        },
+      });
       if (deadRef.current) return;
       setData(json);
       setError(null);

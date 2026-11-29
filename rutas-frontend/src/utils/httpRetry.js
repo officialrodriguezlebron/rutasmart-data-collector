@@ -84,3 +84,48 @@ export function timeoutMessage(err) {
   const s = Math.round((err?.config?.timeout || DEFAULT_TIMEOUT_MS) / 1000);
   return `The server did not respond within ${s} s. Please try again.`;
 }
+
+// ── fetch() with a timeout (R7) ──────────────────────────────────────────────
+
+/** Timeout for the anonymous public-dashboard fetches. */
+export const PUBLIC_FETCH_TIMEOUT_MS = 10000;
+
+/**
+ * fetch() that gives up after `timeoutMs`, for the few call sites that use
+ * fetch directly instead of the axios instance (which has its own timeout).
+ *
+ * The timer covers the response body too: pass `read` (e.g. r => r.json())
+ * and it runs inside the same deadline, so a stalled body cannot hang the
+ * caller either. A timeout rejects with code "ETIMEDOUT" (isTimeout() is
+ * true); an abort from the caller's own `signal` is passed through as-is.
+ * Never retries: callers decide, and the public poll simply tries again on
+ * its next tick.
+ */
+export async function fetchWithTimeout(url, {
+  timeoutMs = PUBLIC_FETCH_TIMEOUT_MS, read, signal,
+  fetchImpl = (...args) => globalThis.fetch(...args), ...init
+} = {}) {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(signal.reason);
+  if (signal) {
+    if (signal.aborted) controller.abort(signal.reason);
+    else signal.addEventListener("abort", onAbort, { once: true });
+  }
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  try {
+    const res = await fetchImpl(url, { ...init, signal: controller.signal });
+    return read ? await read(res) : res;
+  } catch (e) {
+    if (timedOut) {
+      const err = new Error(`The server did not respond within ${Math.round(timeoutMs / 1000)} s.`);
+      err.name = "TimeoutError";
+      err.code = "ETIMEDOUT";
+      throw err;
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
+}

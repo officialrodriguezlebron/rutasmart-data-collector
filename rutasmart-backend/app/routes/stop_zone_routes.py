@@ -12,8 +12,9 @@ from app.analytics.algorithms import GPSPoint, run_dbscan
 from app.analytics.corridor import match_to_corridor, haversine_m
 from app.analytics.cluster_evaluation import GROUND_TRUTH_STOPS
 from app.security import require_role
-from app.analytics_cache import cached_analytics, trips_version, zones_version
-from app.rate_limit import ADMIN_HEAVY_LIMIT, api_identity, api_limits_disabled, limiter
+from app.analytics_cache import cached_analytics, run_heavy, trips_version, zones_version
+from app.rate_limit import (ADMIN_HEAVY_LIMIT, HEAVY_ANALYTICS_LIMIT, api_identity,
+                            api_limits_disabled, limiter)
 
 router = APIRouter()
 
@@ -191,7 +192,9 @@ def _recommendations_version(db, route_id: str, direction: str, **_):
 
 @router.post("/admin/route/{route_id}/publish-stops", tags=["Admin"],
              dependencies=[Depends(require_role("ADMIN"))])
+@limiter.limit(HEAVY_ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
 def publish_stop_zones(
+    request: Request,
     route_id: str,
     direction: str = Query("MALANDAY-RECTO",
                            description="MALANDAY-RECTO or RECTO-MALANDAY"),
@@ -208,7 +211,15 @@ def publish_stop_zones(
     ADMIN only. Publishing atomically replaces the stored stop zones for a
     route+direction, so an unauthorised caller could overwrite published
     research output.
+
+    Limited per signed-in user (HEAVY_ANALYTICS_RATE_LIMIT_PER_MINUTE) and
+    run under the shared analytics concurrency cap. The work itself is
+    _publish_stop_zones, unchanged.
     """
+    return run_heavy(lambda: _publish_stop_zones(route_id, direction, db), db)
+
+
+def _publish_stop_zones(route_id: str, direction: str, db: Session):
     if direction not in VALID_DIRECTIONS:
         raise HTTPException(
             status_code=422,
