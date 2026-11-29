@@ -211,8 +211,10 @@ def test_shipped_registry_counts():
     + 2 approved coordinate corrections (REJECTED -> VERIFIED)."""
     statuses = [s.verification_status for s in csm.REGISTRY]
     assert len(statuses) == 90
+    # + Google verification: MAL-004 UNRESOLVED -> VERIFIED, CAL-008
+    # REVIEW -> VERIFIED, CAL-005 REVIEW -> REJECTED (alias of CAL-006).
     assert {k: statuses.count(k) for k in set(statuses)} == {
-        "VERIFIED": 50, "REVIEW": 20, "REJECTED": 9, "UNRESOLVED": 11}
+        "VERIFIED": 52, "REVIEW": 18, "REJECTED": 10, "UNRESOLVED": 10}
 
 
 def test_only_verified_unexcluded_records_are_candidates():
@@ -247,19 +249,23 @@ PROMOTED_20 = {
 # 3. The 2 approved high-confidence coordinate corrections.
 CORRECTED = {"STOP-CAL-023": (14.636014, 120.982279),   # LRT R. Papa station
              "STOP-CAL-012": (14.647365, 120.983715)}   # Rizal Ave Ext x 7th Avenue
-ELIGIBLE = CONFIRMED_25 | PROMOTED_20 | set(CORRECTED)
+# 4. Google verification (cached Google Places evidence + OpenStreetMap).
+GOOGLE_VERIFIED = {"STOP-MAL-004": (14.665623, 120.984195),   # MacArthur x Victoneta
+                   "STOP-CAL-008": (14.654820, 120.984126)}   # SM City Grand Central
+ELIGIBLE = CONFIRMED_25 | PROMOTED_20 | set(CORRECTED) | set(GOOGLE_VERIFIED)
 
 AUDIT_EXCLUDED = {"STOP-MNL-020", "STOP-VAL-029", "STOP-MAL-002"}
-# Medium-confidence corrections, deferred (PROPOSED_REVIEW): untouched, ineligible.
-DEFERRED_CORRECTIONS = {"STOP-MAL-004", "STOP-QC-002", "STOP-QC-005"}
+# Medium-confidence corrections, still deferred (Google's evidence conflicts).
+DEFERRED_CORRECTIONS = {"STOP-QC-002", "STOP-QC-005"}
+ALIASES = {"STOP-CAL-005": "STOP-CAL-006"}                    # Araneta Square = Araneta Square Mall
 # Shown incorrect by the audit, no approved replacement coordinate.
 INCORRECT_NO_REPLACEMENT = {"STOP-VAL-014", "STOP-CAL-010", "STOP-CAL-022", "STOP-VAL-024"}
 # REVIEW records that were explicitly NOT promoted (examples named in the approval).
 NOT_PROMOTED = {"STOP-VAL-002", "STOP-CAL-009"}          # E. Pantaleon, McDonald's
 
 
-def test_eligible_set_is_exactly_the_approved_47():
-    assert len(ELIGIBLE) == 47
+def test_eligible_set_is_exactly_the_approved_49():
+    assert len(ELIGIBLE) == 49
     assert not (CONFIRMED_25 & PROMOTED_20) and not (ELIGIBLE & AUDIT_EXCLUDED)
     assert {s.canonical_stop_id for s in csm.REGISTRY if s.eligible} == ELIGIBLE
     assert {s.canonical_stop_id for s in csm.CANDIDATES} == ELIGIBLE
@@ -312,12 +318,50 @@ def test_unapproved_records_stay_ineligible(sid):
 
 
 def test_proposed_coordinates_never_name_a_hotspot():
-    """A hotspot sitting exactly on a deferred proposal is not named after it."""
-    for sid, (lat, lon) in {"STOP-MAL-004": (14.665623, 120.984195),
-                            "STOP-QC-002": (14.626746, 120.983068),
+    """A hotspot sitting exactly on a still-deferred proposal is not named after it."""
+    for sid, (lat, lon) in {"STOP-QC-002": (14.626746, 120.983068),
                             "STOP-QC-005": (14.626909, 120.978543)}.items():
         for d in (MR, RM):
             assert name_hotspot(lat, lon, d, csm.CANDIDATES).canonical_stop_id != sid
+
+
+@pytest.mark.parametrize("sid", sorted(GOOGLE_VERIFIED))
+def test_google_verified_stop_has_its_coordinate_and_evidence(sid):
+    r, s = _row(sid), next(s for s in csm.REGISTRY if s.canonical_stop_id == sid)
+    assert (s.latitude, s.longitude) == GOOGLE_VERIFIED[sid]
+    assert s.eligible and r["verification_status"] == "VERIFIED"
+    assert r["coordinate_source"] == "MANUALLY_VERIFIED"
+    notes = r["verification_notes"]
+    assert "GOOGLE-VERIFIED 2026-11-29" in notes and "not field verification" in notes
+    assert "ChIJ" in notes                                     # the Google place id is recorded
+    for d in (MR, RM):                                          # both serve BOTH directions
+        m = name_hotspot(s.latitude, s.longitude, d, csm.CANDIDATES)
+        assert (m.band, m.canonical_stop_id, m.physical_location_id) == (BAND_NAMED, sid, sid)
+
+
+def test_grand_central_is_named_by_its_current_name_and_keeps_the_field_name():
+    r = _row("STOP-CAL-008")
+    assert r["canonical_name"] == "SM City Grand Central"
+    assert r["field_name"].startswith("Ever Gotesco Grand Central")
+    assert r["place_id"] == "ChIJFVTb9US1lzMRg1-iYFlUdiw"
+
+
+@pytest.mark.parametrize("alias,target", sorted(ALIASES.items()))
+def test_alias_is_not_a_separate_stop(alias, target):
+    r, s = _row(alias), next(s for s in csm.REGISTRY if s.canonical_stop_id == alias)
+    assert r["verification_status"] == "REJECTED" and not s.eligible
+    assert ("ALIAS" in r["verification_notes"]) and (target in r["verification_notes"])
+    t = next(s for s in csm.REGISTRY if s.canonical_stop_id == target)
+    assert t.eligible                                           # the identity lives on the target
+    m = name_hotspot(t.latitude, t.longitude, MR, csm.CANDIDATES)
+    assert m.canonical_stop_id == target
+
+
+def test_victoneta_no_longer_deferred_and_old_wrong_google_pin_unused():
+    s = next(s for s in csm.REGISTRY if s.canonical_stop_id == "STOP-MAL-004")
+    # the old selected Google result (place_id column) was ~900 m off the route
+    assert _row("STOP-MAL-004")["place_id"] == "ChIJhQTN3Z62lzMRVNBXSkWGuAc"
+    assert haversine_m(s.latitude, s.longitude, 14.665623, 120.984195) == 0.0
 
 
 def test_exactly_three_audit_exclusions_each_documented():

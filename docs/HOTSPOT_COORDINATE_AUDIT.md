@@ -14,6 +14,8 @@
 > - **3 deferred corrections**
 >
 > The eligible set is now **47** stops, no longer 25. The three exclusions stand.
+>
+> **Google verification (section 10):** STOP-MAL-004 and STOP-CAL-008 added, STOP-CAL-005 recorded as an alias. Eligible stops: **49**.
 
 ## 1. Scope and result
 
@@ -332,3 +334,89 @@ Neither hotspot claims to be either place, so neither carries a `physical_locati
 - The rest sit by places that are still REVIEW, incorrect, deferred or excluded.
 
 They are reported honestly as "Unnamed demand hotspot", and nothing was invented for them.
+
+## 10. Google verification (2026-11-29)
+
+**APIs.** No live Google call was possible: no `GOOGLE_MAPS_API_KEY` is configured in the project or the environment. The evidence is therefore Google's own responses from the existing integration's earlier runs:
+- `tools/geocoder/.cache/geocode_cache.json`: Places API v1 Text Search, 90 queries, up to 5 candidates each, with `placeId`, location, `types` and `granularity`;
+- `research/field_stops/out/google_results.json`: Places Text Search, several query attempts per place.
+
+Together these give 316 distinct Google candidates, covering 88 of the 90 records. Every candidate's granularity is `PLACE`.
+
+**Missing capability.** The following need a configured key and were not used:
+- the Geocoding API;
+- Place Details;
+- entrance and navigation points;
+- any new query, such as Rizal Ave & Cavite St, Datamex, school gates or the 5th Avenue LRT.
+
+**No other provider was substituted.** OpenStreetMap is used, as before, only as the independent cross-check.
+
+### 10.1 Classification of all 90 records
+
+| Class | Records |
+|---|---|
+| GOOGLE_CONFIRMED (47) | VAL-003, VAL-005, VAL-006, VAL-007, VAL-009, VAL-015, VAL-016, VAL-017, VAL-018, VAL-019, VAL-020, VAL-021, VAL-022, VAL-023, VAL-025, VAL-026, VAL-027, VAL-028, VAL-030, VAL-031, MAL-001, MAL-003, MAL-004, MAL-005, MAL-006, CAL-001, CAL-003, CAL-004, CAL-006, CAL-008, CAL-011, CAL-021, CAL-025, MNL-001, MNL-002, MNL-004, MNL-005, MNL-006, MNL-007, MNL-012, MNL-013, MNL-014, MNL-015, MNL-016, MNL-017, MNL-021, MNL-022 |
+| GOOGLE_CONFLICT (12) | VAL-004, VAL-010, VAL-014, CAL-009, CAL-010, CAL-012, CAL-020, CAL-022, CAL-023, QC-002, QC-005, MNL-020 |
+| GOOGLE_PARTIAL_MATCH (13) | CAL-017, CAL-019, QC-001, QC-003, MNL-003, QC-004, QC-006, MNL-008, MNL-009, MNL-010, MNL-011, MNL-018, MNL-019 |
+| GOOGLE_APPROXIMATE (1) | VAL-024 |
+| GOOGLE_NOT_FOUND (2) | VAL-002, CAL-014 |
+| NEEDS_FIELD_CONFIRMATION (14) | VAL-001, VAL-008, VAL-011, VAL-012, VAL-013, VAL-029, MAL-002, CAL-002, CAL-007, CAL-013, CAL-015, CAL-016, CAL-018, CAL-024 |
+| DUPLICATE_ALIAS (1) | CAL-005 |
+
+**GOOGLE_CONFIRMED.** For these records:
+- the coordinate is Google's own place or intersection result (recorded in `place_id` and `google_name`);
+- the independent OpenStreetMap feature or crossing agrees.
+
+**GOOGLE_CONFLICT on CAL-012 and CAL-023.** Google's result was the wrong place. Their coordinates were corrected from OpenStreetMap in PR #8.
+
+No record was classified GOOGLE_CONFIRMED_ENTRANCE: the cached responses carry no entrance or navigation points.
+
+### 10.2 Changes applied
+
+| Stop | Change | Coordinate | Google evidence |
+|---|---|---|---|
+| STOP-MAL-004 Malabon City / Victoneta Avenue | UNRESOLVED → VERIFIED (was deferred, PROPOSED_REVIEW) | 14.665623, 120.984195 (the OSM MacArthur × Victoneta crossing, 1 m from the route) | Google's result for the field query includes 'Victoneta Avenue' (4 Victoneta Ave; `ChIJGdNx5ia0lzMRsjIV7wuWrYs`) 16 m away. The earlier selected result was 901 m away and wrong. |
+| STOP-CAL-008 Ever Gotesco Grand Central | REVIEW → VERIFIED, renamed **SM City Grand Central** (field_name kept) | 14.654820, 120.984126 (Google's pin, 18 m from the route) | Google's top result for the field query is 'SM City Grand Central' (`shopping_mall`, `ChIJFVTb9US1lzMRg1-iYFlUdiw`). A shop's address reads 'Ever Gotesco Corporate Center Building 2 … SM City Grand Central'. OSM mall way/48173643 is 79 m away (centre of a large building). Confidence MEDIUM: the boarding point along the frontage is not established. |
+| STOP-CAL-005 Araneta Square | REVIEW → REJECTED as an alias of STOP-CAL-006 | none | Google holds several premise records for one mall (`ChIJ21yJ_…`, `ChIJJ7bs2y…`); OSM has a single Araneta Square Mall. |
+
+No other coordinate changed. In the review queue, CAL-008 moved OPEN → VERIFIED and CAL-005 OPEN → REJECTED.
+
+### 10.3 Still unresolved, and what is missing
+
+| Record(s) | Google evidence | Missing evidence |
+|---|---|---|
+| QC-002 LRT Line / Bulacan | Google returns Blumentritt, 465 m from the OSM proposal | which LRT-side point the field note means (Bulacan St, or the Blumentritt station) |
+| QC-005 Jose Abad Santos / T. Bugallon | Google returns streets in Quezon City | confirmation of the Tondo junction (the OSM near-miss is 29 m) |
+| MNL-020 Quezon Blvd / P. Paredes (excluded) | Google's intersection point conflicts with OSM | whether the stop is the Lerma × Mendoza × Quezon Blvd junction, about 270 m away |
+| MAL-002 CDC Manufacturing, VAL-029 Bread of Life (excluded) | the Google place sits at the pin | an independent or field confirmation |
+| QC-003 Cavite, MNL-019 Sulu, CAL-019 3rd Avenue | Google returns the road, or another junction | field confirmation that the stop is the single crossing with the route found in OSM |
+| QC-001, QC-004, QC-006, MNL-011, MNL-018 (road names along the route) | the road only | which point along the road |
+| MNL-010 Camarines | the road only; it never touches the route | what the field note refers to |
+| MNL-007 / MNL-008 Mapua | MNL-007 is confirmed (Google intersection + OSM). For MNL-008, Google returns Mapúa University in Intramuros | whether Tomas Mapua × Batangas is a real stop |
+| VAL-014 "San Miguel Interchange" | Google returns 'dalandanan' (a locality) | what the place is called locally: the pin is the Balubaran St junction |
+| MAL-005 Potrero Heights ES, VAL-030 Fatima | identity confirmed | the school gate; whether a hotspot by Datamex belongs to Fatima (Datamex was never queried) |
+| CAL-016, CAL-018 (C-3 / 4th Ave × M. H. del Pilar) | the crossing is confirmed by Google intersection results | the crossings are 73–85 m off the route; the relation to the route is unknown |
+| 5th Avenue LRT station, Lerma × Quezon Blvd | not queried | a Google lookup with a configured key, or field evidence |
+| Remaining single-source and chain records | see 10.1 | field confirmation |
+
+### 10.3a Effect on the hotspots (same matcher; analytics unchanged)
+
+| Dataset | Before (PR #8) named/near/unnamed | After |
+|---|---|---|
+| endpoint order · MALANDAY-RECTO | 7 / 14 / 12 | 7 / 15 / 11 |
+| page order · MALANDAY-RECTO | 7 / 13 / 13 | 7 / 14 / 12 |
+| endpoint order · RECTO-MALANDAY | 8 / 2 / 11 | 9 / 2 / 10 |
+| page order · RECTO-MALANDAY | 17 / 4 / 10 | 18 / 4 / 9 |
+
+**Datasets.** Both are the real-coordinates fixture through the production endpoint; production hotspots were not accessible.
+- **Endpoint order:** the trips in database insertion order.
+- **Page order:** the order the Demand Hotspots page sends.
+
+| Dataset | Hotspot | Before | After | Distance | physical_location_id |
+|---|---|---|---|---:|---|
+| endpoint order | Malanday → Recto #9 | Unnamed demand hotspot | Near Malabon City / Victoneta Avenue Intersection | 98.0 m | — |
+| page order | Malanday → Recto #7 | Unnamed demand hotspot | Near Malabon City / Victoneta Avenue Intersection | 98.0 m | — |
+| endpoint order | Recto → Malanday #15 | Unnamed demand hotspot | SM City Grand Central | 69.5 m | STOP-CAL-008 |
+| page order | Recto → Malanday #14 | Unnamed demand hotspot | Malabon City / Victoneta Avenue Intersection | 24.2 m | STOP-MAL-004 |
+
+Cross-direction identities in the page order are STOP-MAL-001 Calalang and STOP-MAL-003 Del Monte, both unchanged. The Victoneta pair is Malanday → Recto #7 "Near" (98 m) and Recto → Malanday #14 NAMED (24 m), so it does not share an identity.
