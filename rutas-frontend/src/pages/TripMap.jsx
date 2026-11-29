@@ -1,44 +1,52 @@
 /**
- * TripMap — RutaSmart trip visualization overlay (night mode only)
+ * TripMap — RutaSmart trip and whole-day map (night mode only).
  *
- * A professional, information-dense map view for inspecting a completed trip.
+ * Visual hierarchy (what the map must say in two seconds: where the jeep
+ * went, where demand concentrated, which places matter):
  *
- * Features:
- *  - Eager leaflet.heat load (no flicker on first render)
- *  - Animated, weighted heatmap with occupancy-aware gradient
- *  - DBSCAN clusters with demand-tier ring + numeric label
- *  - Actual recorded trip path as orange dashed polyline
- *  - START / END pin markers with permanent labels
- *  - Corridor reference route + corridor bounding-box overlay
- *  - Verified canonical stops of the trip's direction, from the same registry
- *    the hotspot matcher uses (toggleable via Legend panel)
- *  - Every cluster named by hotspotLabel(), the one formatter shared with
- *    Demand Hotspots and the Analytics Engine (backend decides the name)
- *  - Actual recorded GPS positions and DBSCAN centroids: nothing is snapped
- *    to the corridor or moved to a stop
- *  - Whole-day mode (tripIds + merged clusters): one path per trip, one
- *    direction, the clusters of the merged By Day run
- *  - Quality filter (All / Good+Acc only) + demand tier filter
- *  - Trip metadata header — total distance, max occupancy, avg load factor
- *  - Auto-fit on load + "Fit to Data" button
- *  - Collapsible right-side Legend panel with 8 sections
- *  - Scale bar + zoom controls
+ *   PRIMARY    the recorded GPS path · demand-intensity heat · named
+ *              hotspots and verified stops · the selected hotspot
+ *   SECONDARY  START / END, direction, trip boundaries (one path per trip)
+ *   OFF        corridor reference line, raw GPS readings, corridor bounds —
+ *              one click away in the toolbar / legend panel
+ *
+ * Data rules (unchanged by this view):
+ *  - GPS positions and DBSCAN centroids are drawn exactly as recorded and
+ *    returned; nothing is snapped to the corridor or moved to a stop.
+ *  - Hotspot names come from the backend matcher via hotspotLabel(), the
+ *    formatter shared with Demand Hotspots, Stop Zones and the Analytics
+ *    Engine. Verified stops come from the same registry
+ *    (GET /analytics/canonical-stops), for the trip's direction only.
+ *  - Heat = demand intensity: occupancy-weighted GPS readings, capped at the
+ *    95th percentile (utils/mapPresentation.js). Stored values untouched.
+ *  - Whole-day mode (tripIds + merged clusters): one direction, one path per
+ *    trip, the clusters of the merged By Day run.
+ *
+ * Performance: one polyline per trip, one canvas heat layer, canvas-rendered
+ * circle markers, and raw GPS readings only on request (sampled to at most
+ * GPS_DETAIL_LIMIT), so tens of thousands of readings never become markers.
  */
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
-  MapContainer, TileLayer, CircleMarker,
-  Polyline, Rectangle, Tooltip, useMap, useMapEvents, ZoomControl, ScaleControl,
+  MapContainer, TileLayer, CircleMarker, Polyline, Rectangle, Tooltip, Popup, Pane,
+  useMap, useMapEvents, ZoomControl, ScaleControl,
 } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../config/basemap";
-import "leaflet.heat";  // eager import — guarantees L.heatLayer exists before first render
 import { getCanonicalStops, getRawLogs, runAllAnalytics } from "../services/api";
 import { hotspotLabel } from "../utils/adminFormatters";
 import { DIRECTION_OPTIONS, RM, directionForTrip, stopsForDirection, tracksByTrip } from "../utils/tripMapData";
+import {
+  LEGEND_SWATCH, TRIP_HEAT_OPTIONS, TRIP_HEAT_RADIUS, STOP_STYLE, hotspotOutline, labelBudget, markerKind,
+  binnedDemandHeat, samplePoints,
+} from "../utils/mapPresentation";
 import { filterLogsByQuality } from "../utils/logQuality";
 import { createLatestGate, isAbortError } from "../utils/latestRequest";
+import HeatLayer from "../components/map/HeatLayer";
+import MapLegend from "../components/map/MapLegend";
+import { CORRIDOR, RETURN_CORRIDOR } from "../data/corridor";
 import "./TripMap.css";
 
 // ── Default Leaflet icon URLs ─────────────────────────────────────────────
@@ -52,7 +60,8 @@ L.Icon.Default.mergeOptions({
 // ── Constants ─────────────────────────────────────────────────────────────
 const CORRIDOR_CENTER = [14.6600, 120.975];
 const CORRIDOR_BOUNDS = [[14.55, 120.95], [14.75, 121.05]];
-
+const GPS_DETAIL_LIMIT = 2000;          // raw readings drawn at most, on request
+const PATH_COLOR = "#fb923c";
 
 const CLUSTER_COLORS = {
   TRUE_STOP:      "#1565c0",
@@ -73,25 +82,16 @@ const QUALITY_COLORS = {
   POOR:       "#c62828",
 };
 
-// ── Corridor polyline ─────────────────────────────────────────────────────
-import { CORRIDOR, RETURN_CORRIDOR } from "../data/corridor";
-
 const corridorFor = (direction) => (direction === RM ? RETURN_CORRIDOR : CORRIDOR);
 
-// The map used to carry its own hard-coded list of 61 "ground truth" stops
-// (rounded to ~100 m, including records the coordinate audit excluded or
-// rejected) and snapped every GPS log and cluster centroid onto the corridor
-// line before drawing. Both are gone: stops come from the verified registry
-// (GET /analytics/canonical-stops) and positions are drawn as recorded.
+/** Passenger-observations in a cluster: the ranking used for which names
+ *  are shown first (same metric as the heat, aggregated). */
+const clusterDemand = (c) => (Number(c.avg_occupancy) || 0) * (Number(c.point_count) || 0);
 
 // ── Label decluttering ────────────────────────────────────────────────────
-// Every TRUE_STOP cluster used to get a permanent tooltip, so clusters that sit
-// close together stacked their labels on top of each other and hid one another.
-//
 // Web Mercator pixel position at a given zoom (Leaflet CRS.EPSG3857 uses a
 // 256 * 2^zoom world). Only the distance *between* labels matters, and that
-// depends on zoom alone — panning moves every point by the same offset — so the
-// map instance is not needed and this stays a pure function.
+// depends on zoom alone, so this stays a pure function.
 function projectPx(lat, lon, zoom) {
   const scale = 256 * Math.pow(2, zoom);
   const x = ((lon + 180) / 360) * scale;
@@ -100,12 +100,14 @@ function projectPx(lat, lon, zoom) {
   return { x, y };
 }
 
-// Reports the live zoom level so label collisions can be recomputed. State is
-// set from a Leaflet event callback, never from an effect.
-function ZoomTracker({ onZoom }) {
+// Reports the live zoom level so label collisions can be recomputed, and
+// clears the selection on a click on empty map. State is set from Leaflet
+// event callbacks, never from an effect.
+function MapEvents({ onZoom, onBackgroundClick }) {
   const map = useMapEvents({
     zoomend: () => onZoom(map.getZoom()),
     moveend: () => onZoom(map.getZoom()),
+    click:   () => onBackgroundClick(),
   });
   return null;
 }
@@ -123,101 +125,19 @@ function haversineMeters(a, b) {
   return 2 * R * Math.asin(Math.sqrt(x));
 }
 
-// ── Auto-fit map to data ──────────────────────────────────────────────────
-function FitToData({ logs, corridorRoute, fitTrigger }) {
+// ── Auto-fit to the actual trip geometry (the corridor only as a fallback) ─
+function FitToData({ logs, fallback, fitTrigger }) {
   const map = useMap();
-
   useEffect(() => {
     const pts = [];
-    if (corridorRoute?.length) pts.push(...corridorRoute);
-    if (logs?.length) {
-      for (const log of logs) {
-        if (typeof log.lat === "number" && typeof log.lon === "number") {
-          pts.push([log.lat, log.lon]);
-        }
-      }
+    for (const log of logs || []) {
+      if (typeof log.lat === "number" && typeof log.lon === "number") pts.push([log.lat, log.lon]);
     }
+    if (pts.length === 0 && fallback?.length) pts.push(...fallback);
     if (pts.length === 0) return;
     const bounds = L.latLngBounds(pts);
-    if (bounds.isValid()) {
-      map.fitBounds(bounds, { padding: [60, 60], maxZoom: 16, animate: true });
-    }
-  }, [map, logs, corridorRoute, fitTrigger]);
-
-  return null;
-}
-
-// ── Heatmap layer (no async import — leaflet.heat loaded eagerly above) ──
-function HeatmapLayer({ points, visible, intensity }) {
-  const map = useMap();
-  const heatRef = useRef(null);
-
-  useEffect(() => {
-    if (heatRef.current) {
-      map.removeLayer(heatRef.current);
-      heatRef.current = null;
-    }
-    if (!visible || !points.length) return;
-
-    const maxOcc = Math.max(...points.map(p => p.occupancy ?? 0), 1);
-    const heatPoints = points.map(p => [
-      p.lat,
-      p.lon,
-      Math.min(1, (p.occupancy / maxOcc) * intensity),
-    ]);
-
-    heatRef.current = L.heatLayer(heatPoints, {
-      radius: 28,
-      blur: 22,
-      maxZoom: 17,
-      max: 1.0,
-      minOpacity: 0.35,
-      gradient: {
-        0.0: "#1a237e",
-        0.2: "#1976d2",
-        0.4: "#00acc1",
-        0.6: "#ffd54f",
-        0.8: "#fb8c00",
-        1.0: "#c62828",
-      },
-    }).addTo(map);
-
-    return () => {
-      if (heatRef.current) {
-        map.removeLayer(heatRef.current);
-        heatRef.current = null;
-      }
-    };
-  }, [points, visible, intensity, map]);
-
-  return null;
-}
-
-// ── Custom DivIcon for cluster numbers ────────────────────────────────────
-function ClusterNumber({ cluster }) {
-  const map = useMap();
-  const markerRef = useRef(null);
-
-  useEffect(() => {
-    if (markerRef.current) {
-      map.removeLayer(markerRef.current);
-    }
-    const color = CLUSTER_COLORS[cluster.cluster_type] || "#555";
-    const icon = L.divIcon({
-      className: "rs-cluster-label",
-      html: `<div class="rs-cluster-bubble" style="background:${color}">${cluster.cluster_id}</div>`,
-      iconSize: [24, 24],
-      iconAnchor: [12, 12],
-    });
-    markerRef.current = L.marker(
-      [cluster.centroid_lat, cluster.centroid_lon],
-      { icon, interactive: false }
-    ).addTo(map);
-    return () => {
-      if (markerRef.current) map.removeLayer(markerRef.current);
-    };
-  }, [cluster, map]);
-
+    if (bounds.isValid()) map.fitBounds(bounds, { padding: [48, 48], maxZoom: 16, animate: true });
+  }, [map, logs, fallback, fitTrigger]);
   return null;
 }
 
@@ -247,13 +167,13 @@ export default function TripMap({
   const [loading,     setLoading]     = useState(true);
   const [error,       setError]       = useState(null);
 
-  // Layer toggles
+  // Layer toggles — calm by default: path, heat, hotspots, verified stops.
   const [showHeat,    setShowHeat]    = useState(true);
-  const [showDots,    setShowDots]    = useState(false);
+  const [showTrace,   setShowTrace]   = useState(true);
   const [showCluster, setShowCluster] = useState(true);
   const [showStops,   setShowStops]   = useState(true);
-  const [showRoute,   setShowRoute]   = useState(true);
-  const [showTrace,   setShowTrace]   = useState(true);
+  const [showRoute,   setShowRoute]   = useState(false);   // corridor reference
+  const [showDots,    setShowDots]    = useState(false);   // raw GPS readings
   const [showBBox,    setShowBBox]    = useState(false);
 
   // Filters
@@ -265,12 +185,11 @@ export default function TripMap({
   const [fitTrigger,      setFitTrigger]      = useState(0);
   const [showLegendPanel, setShowLegendPanel] = useState(false);
   const [mapZoom,         setMapZoom]         = useState(13);
+  const [selectedId,      setSelectedId]      = useState(null);
 
   // ── Load data ──────────────────────────────────────────────────────────
-  // Depends on tripId only. It used to depend on the quality filter as well,
-  // so toggling all/good/poor re-ran /run-all (DBSCAN) for a result the
-  // filter does not affect, and re-downloaded logs the page already had.
-  // Stable for the component lifetime; created once.
+  // Depends on the trip set only: the quality filter is applied in the
+  // browser, so toggling it never re-runs DBSCAN or re-downloads logs.
   const [gate] = useState(createLatestGate);
   useEffect(() => () => gate.cancel(), [gate]);
 
@@ -278,7 +197,7 @@ export default function TripMap({
     if (!idsKey) return;
     const { signal, isCurrent } = gate.begin();
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setLoading(true); setError(null); setClusterErr(null);
+    setLoading(true); setError(null); setClusterErr(null); setSelectedId(null);
     const list = idsKey.split(",");
 
     // Single trip: its own run-all (clusters + names). Whole day: the merged
@@ -333,22 +252,20 @@ export default function TripMap({
     ids.map(id => [id, filterLogsByQuality(logsByTrip[id] || [], qualFilter)]))), [ids, logsByTrip, qualFilter]);
   const logs = useMemo(() => tracks.flatMap(t => t.points), [tracks]);
 
-  // ── Trip-level stats, from the logs on screen (as before) ──────────────
+  // ── Trip-level stats, from the logs on screen ──────────────────────────
   const stats = useMemo(() => {
-    // As before: no stats until a load has succeeded (none on a failed load).
     if (!allLogs.length && (loading || error)) return null;
     const raw = logs;
     const clusterList = clusters;
-    const good = raw.filter(l => l.quality === "GOOD").length;
-    const acc  = raw.filter(l => l.quality === "ACCEPTABLE").length;
-    const poor = raw.filter(l => l.quality === "POOR").length;
-    const maxOcc = Math.max(...raw.map(l => l.occupancy ?? 0), 0);
-
+    let good = 0, acc = 0, poor = 0, maxOcc = 0, outOfCorridor = 0;
     const [[minLat, minLon], [maxLat, maxLon]] = CORRIDOR_BOUNDS;
-    const outOfCorridor = raw.filter(
-      l => l.lat < minLat || l.lat > maxLat ||
-           l.lon < minLon || l.lon > maxLon
-    ).length;
+    for (const l of raw) {
+      if (l.quality === "GOOD") good++;
+      else if (l.quality === "ACCEPTABLE") acc++;
+      else if (l.quality === "POOR") poor++;
+      if ((l.occupancy ?? 0) > maxOcc) maxOcc = l.occupancy ?? 0;
+      if (l.lat < minLat || l.lat > maxLat || l.lon < minLon || l.lon > maxLon) outOfCorridor++;
+    }
 
     // Distance per trip: the last point of one trip is never joined to the
     // first point of the next.
@@ -363,11 +280,9 @@ export default function TripMap({
     }
 
     // Two distinct quantities — see docs/load-factor-definitions.md.
-    //
     // avgStopOcc: unweighted mean of the per-cluster load factor across the
-    // detected stop clusters. It covers dwell points only, not the whole
-    // trip, and weights a 3-point cluster the same as a 16-point one. It is
-    // therefore NOT the trip's load factor and must not be labelled as one.
+    // detected stop clusters. It covers dwell points only, so it is NOT the
+    // trip's load factor and must not be labelled as one.
     const avgStopOcc = clusterList.length
       ? clusterList.reduce((s, c) => s + (c.load_factor_pct || 0), 0) / clusterList.length
       : 0;
@@ -387,69 +302,64 @@ export default function TripMap({
     };
   }, [logs, tracks, clusters, overallLF, loading, error, allLogs.length]);
 
-  // ── Derived: filtered logs for rendering ───────────────────────────────
-  // The recorded positions, as recorded. Snapping them onto the corridor
-  // line hid real GPS behaviour (and moved every point by up to tens of m).
+  // ── Derived layers (memoised: no rebuild on popup / zoom / selection) ──
+  // The recorded positions, as recorded. Never snapped to the corridor.
   const filteredLogs = logs;
+  // Demand heat, re-binned at the current zoom (see utils/mapPresentation.js).
+  const heatPoints = useMemo(() => binnedDemandHeat(filteredLogs, mapZoom, TRIP_HEAT_RADIUS), [filteredLogs, mapZoom]);
+  const detailPoints = useMemo(
+    () => (showDots ? samplePoints(filteredLogs, GPS_DETAIL_LIMIT) : []), [showDots, filteredLogs]);
 
-  // ── Derived: which cluster labels can be shown permanently ─────────────
-  // Previously every TRUE_STOP cluster carried a permanent tooltip, so clusters
-  // sitting close together stacked their labels and hid one another.
-  //
-  // Greedy top-down placement. The START and END pins are reserved first —
-  // they are fixed landmarks and must never be covered — then the busiest
-  // clusters claim their label box. A cluster whose box would overlap one
-  // already placed falls back to a hover tooltip instead of a permanent one.
-  // Nothing is removed: every cluster keeps its marker, rings, number bubble
-  // and full tooltip content on hover. Zooming in frees space, so more labels
-  // become permanent automatically.
-  const permanentLabelIds = useMemo(() => {
-    const LABEL_W = 172, LABEL_H = 54, GAP = 4;
+  // Labelled clusters, filtered by tier. The DBSCAN centroid is the hotspot's
+  // coordinate: drawn exactly as returned, never moved to a stop.
+  const labelled = useMemo(() => clusters
+    .filter(c => tierFilter === "all" || c.demand_tier === tierFilter)
+    .map(c => {
+      const hl = hotspotLabel(c.canonical_stop_match, c);
+      return { c, hl, ...markerKind(hl) };
+    }), [clusters, tierFilter]);
+
+  // ── Which names are shown permanently ──────────────────────────────────
+  // A zoom-dependent budget of the strongest hotspots (by passenger-
+  // observations), placed greedily without overlap; START / END reserved
+  // first. Verified-stop names join only at street zoom (>= 16). Every other
+  // name is one hover away.
+  const { permanentClusterIds, permanentStopIds } = useMemo(() => {
+    const CL_W = 150, CL_H = 22, ST_W = 140, ST_H = 20, GAP = 4;
     const PIN_W = 78, PIN_H = 26, PIN_R = 11;
     const placed = [];
-    const keep = new Set();
-
-    // Reserve the START / END pin labels before anything else.
+    const fits = (box) => !placed.some(q => box.x1 < q.x2 && box.x2 > q.x1 && box.y1 < q.y2 && box.y2 > q.y1);
     const ends = [];
     if (!dayMode && filteredLogs.length > 0) ends.push(filteredLogs[0]);
     if (!dayMode && filteredLogs.length > 1) ends.push(filteredLogs[filteredLogs.length - 1]);
     for (const e of ends) {
       const p = projectPx(e.lat, e.lon, mapZoom);
-      placed.push({
-        x1: p.x - PIN_W / 2 - GAP, x2: p.x + PIN_W / 2 + GAP,
-        y1: p.y - PIN_R - PIN_H - 12 - GAP, y2: p.y - PIN_R - 12 + GAP,
-      });
+      placed.push({ x1: p.x - PIN_W / 2 - GAP, x2: p.x + PIN_W / 2 + GAP,
+                    y1: p.y - PIN_R - PIN_H - 12 - GAP, y2: p.y - PIN_R - 12 + GAP });
     }
-
-    const ordered = clusters
-      .filter(c => c.cluster_type === "TRUE_STOP")
-      .slice()
-      .sort((a, b) => (b.point_count || 0) - (a.point_count || 0));
-    for (const c of ordered) {
+    const keepC = new Set();
+    const budget = labelBudget(mapZoom);
+    const ordered = labelled.slice().sort((a, b) => clusterDemand(b.c) - clusterDemand(a.c));
+    for (const { c } of ordered) {
+      if (keepC.size >= budget) break;
       const p = projectPx(c.centroid_lat, c.centroid_lon, mapZoom);
-      const r = Math.max(14, Math.min(48, (c.point_count || 0) * 2.5));
-      const box = {
-        x1: p.x - LABEL_W / 2 - GAP, x2: p.x + LABEL_W / 2 + GAP,
-        y1: p.y - r - LABEL_H - GAP, y2: p.y - r + GAP,
-      };
-      const collides = placed.some(q =>
-        box.x1 < q.x2 && box.x2 > q.x1 && box.y1 < q.y2 && box.y2 > q.y1);
-      if (!collides) { placed.push(box); keep.add(c.cluster_id); }
+      const box = { x1: p.x - CL_W / 2 - GAP, x2: p.x + CL_W / 2 + GAP, y1: p.y - 14 - CL_H - GAP, y2: p.y - 14 + GAP };
+      if (fits(box)) { placed.push(box); keepC.add(c.cluster_id); }
     }
-    return keep;
-  }, [clusters, filteredLogs, mapZoom, dayMode]);
-
-  // ── Derived: filtered clusters by demand tier ──────────────────────────
-  const filteredClusters = useMemo(() => {
-    // The DBSCAN centroid is the hotspot's coordinate: drawn exactly as
-    // returned, never snapped to the corridor or moved to a stop.
-    return tierFilter === "all"
-      ? clusters
-      : clusters.filter(c => c.demand_tier === tierFilter);
-  }, [clusters, tierFilter]);
+    const keepS = new Set();
+    if (mapZoom >= 16) {
+      for (const s of stops) {
+        const p = projectPx(s.latitude, s.longitude, mapZoom);
+        const box = { x1: p.x + 6, x2: p.x + 6 + ST_W, y1: p.y - ST_H / 2, y2: p.y + ST_H / 2 };
+        if (fits(box)) { placed.push(box); keepS.add(s.canonical_stop_id); }
+      }
+    }
+    return { permanentClusterIds: keepC, permanentStopIds: keepS };
+  }, [labelled, stops, filteredLogs, mapZoom, dayMode]);
 
   if (!idsKey) return null;
   const dirText = DIRECTION_OPTIONS.find(o => o.value === direction)?.label || direction;
+  const anySelected = selectedId != null;
 
   return (
     <div className="tripmap-overlay">
@@ -504,19 +414,27 @@ export default function TripMap({
 
         {/* ── Layer + Filter Controls ────────────────────────────────── */}
         <div className="tripmap-controls">
-          <div className="tripmap-toggles">
+          <div className="tripmap-toggles" role="group" aria-label="Map layers">
             {[
-              { key: "heat",    label: "🔥 Heat",    state: showHeat,    setter: setShowHeat    },
-              { key: "dots",    label: "● Logs",     state: showDots,    setter: setShowDots    },
-              { key: "trace",   label: "Path",       state: showTrace,   setter: setShowTrace   },
-              { key: "cluster", label: "Clusters",   state: showCluster, setter: setShowCluster },
-              { key: "route",   label: "Corridor",   state: showRoute,   setter: setShowRoute   },
-              { key: "bbox",    label: "Bounds",     state: showBBox,    setter: setShowBBox    },
-            ].map(({ key, label, state, setter }) => (
+              { key: "trace",   label: dayMode ? "Trip paths" : "Trip path", state: showTrace, setter: setShowTrace,
+                hint: "The recorded GPS path, as recorded" },
+              { key: "heat",    label: "Demand heat", state: showHeat,    setter: setShowHeat,
+                hint: "Occupancy-weighted GPS readings" },
+              { key: "cluster", label: "Hotspots",    state: showCluster, setter: setShowCluster,
+                hint: "Detected demand hotspots (DBSCAN centroids)" },
+              { key: "stops",   label: "Verified stops", state: showStops, setter: setShowStops,
+                hint: "Canonical stop registry, this direction" },
+              { key: "route",   label: "Corridor",    state: showRoute,   setter: setShowRoute,
+                hint: "Reference corridor line (not the recorded path)" },
+              { key: "dots",    label: "GPS detail",  state: showDots,    setter: setShowDots,
+                hint: `Individual readings (at most ${GPS_DETAIL_LIMIT.toLocaleString()}, evenly sampled)` },
+            ].map(({ key, label, state, setter, hint }) => (
               <button
                 key={key}
                 className={`tripmap-toggle ${state ? "active" : ""}`}
                 onClick={() => setter(!state)}
+                aria-pressed={state}
+                title={hint}
               >
                 {label}
               </button>
@@ -567,6 +485,7 @@ export default function TripMap({
                   value={intensity}
                   onChange={(e) => setIntensity(parseFloat(e.target.value))}
                   className="rs-intensity-slider"
+                  aria-label="Heat intensity"
                 />
                 <span className="rs-intensity-value">{intensity.toFixed(1)}×</span>
               </div>
@@ -596,10 +515,12 @@ export default function TripMap({
           {error && <div className="tripmap-error">{error}</div>}
 
           {!loading && !error && (
+            <>
             <MapContainer
               center={CORRIDOR_CENTER}
               zoom={13}
               zoomControl={false}
+              preferCanvas
               style={{ width: "100%", height: "100%" }}
             >
               <TileLayer
@@ -607,88 +528,63 @@ export default function TripMap({
                 url={TILE_URL}
                 maxZoom={TILE_MAX_ZOOM}
               />
-              <ZoomTracker onZoom={setMapZoom} />
+              <MapEvents onZoom={setMapZoom} onBackgroundClick={() => setSelectedId(null)} />
               <ZoomControl position="bottomright" />
               <ScaleControl position="bottomleft" imperial={false} />
 
-              <FitToData
-                logs={filteredLogs}
-                corridorRoute={showRoute ? corridorPath : null}
-                fitTrigger={fitTrigger}
-              />
+              <FitToData logs={filteredLogs} fallback={corridorPath} fitTrigger={fitTrigger} />
 
-              {/* Corridor bbox */}
+              {/* Corridor bbox (legend panel) */}
               {showBBox && (
                 <Rectangle
                   bounds={CORRIDOR_BOUNDS}
-                  pathOptions={{
-                    color: "#7b1fa2",
-                    weight: 2.5,
-                    fillOpacity: 0.04,
-                    fillColor: "#7b1fa2",
-                    dashArray: "10,8",
-                  }}
+                  pathOptions={{ color: "#7b1fa2", weight: 2, fillOpacity: 0.03, fillColor: "#7b1fa2", dashArray: "10,8" }}
                 />
               )}
 
-              {/* Corridor route — two-layer line for dark tile */}
-              {showRoute && (<>
-                <Polyline
-                  positions={corridorPath}
-                  pathOptions={{
-                    color: "#0d47a1",
-                    weight: 12,
-                    opacity: 0.10,
-                  }}
-                />
-                <Polyline
-                  positions={corridorPath}
-                  pathOptions={{
-                    color: "#42a5f5",
-                    weight: 4,
-                    opacity: 0.90,
-                  }}
-                />
-              </>)}
+              {/* Corridor reference line — off by default, thin and faint so
+                  it never competes with the recorded path. */}
+              {showRoute && (
+                <Polyline positions={corridorPath}
+                  pathOptions={{ color: "#42a5f5", weight: 2, opacity: 0.45, dashArray: "2,6" }} />
+              )}
 
-              {/* Trip path — dashed orange line */}
-              {/* One path per trip: separate trips are never joined. */}
+              {/* Recorded path: one line per trip, never joined across trips,
+                  restrained, in a pane BELOW the heat so demand reads on top
+                  of it (paths 380 < heat 390 < markers 400). */}
+              <Pane name="rs-paths" style={{ zIndex: 380 }}>
               {showTrace && tracks.map(t => t.points.length > 1 && (
                 <Polyline
                   key={`trace-${t.tripId}`}
                   positions={t.points.map(l => [l.lat, l.lon])}
+                  interactive={false}
                   pathOptions={{
-                    color: "#ff6f00",
+                    color: PATH_COLOR,
                     weight: dayMode ? 2 : 3,
-                    opacity: dayMode ? 0.65 : 0.90,
-                    dashArray: "6,8",
+                    opacity: anySelected ? 0.3 : (dayMode ? 0.5 : 0.75),
+                    lineJoin: "round",
                   }}
                 />
               ))}
+              </Pane>
 
-              {/* Heatmap */}
-              {showHeat && (
-                <HeatmapLayer
-                  points={filteredLogs}
-                  visible={showHeat}
-                  intensity={intensity}
-                />
-              )}
+              {/* Demand intensity */}
+              <HeatLayer points={heatPoints} options={TRIP_HEAT_OPTIONS}
+                         intensity={intensity} visible={showHeat} />
 
-              {/* Raw log dots */}
-              {showDots && filteredLogs.map((log, i) => {
+              {/* Raw GPS readings — on request only, evenly sampled, canvas. */}
+              {detailPoints.map((log, i) => {
                 const isPoor = log.quality === "POOR";
-                const fill   = QUALITY_COLORS[log.quality] || "#888";
                 return (
                   <CircleMarker
                     key={i}
                     center={[log.lat, log.lon]}
-                    radius={isPoor ? 6 : 5}
+                    radius={3}
                     pathOptions={{
-                      color: "#ffffff",
-                      fillColor: fill,
-                      fillOpacity: isPoor ? 0.65 : 0.92,
-                      weight: 1.5,
+                      color: QUALITY_COLORS[log.quality] || "#888",
+                      fillColor: QUALITY_COLORS[log.quality] || "#888",
+                      fillOpacity: isPoor ? 0.5 : 0.8,
+                      weight: 0,
                     }}
                   >
                     <Tooltip sticky>
@@ -701,118 +597,129 @@ export default function TripMap({
                 );
               })}
 
-              {/* Clusters */}
-              {showCluster && filteredClusters.map((c) => {
-                const tierColor = DEMAND_COLORS[c.demand_tier] || "#555";
-                const typeColor = CLUSTER_COLORS[c.cluster_type] || "#555";
-                const radius = Math.max(14, Math.min(48, c.point_count * 2.5));
-                const lf     = typeof c.load_factor_pct === "number"
-                  ? c.load_factor_pct.toFixed(0) + "%" : "N/A";
-                const hl     = hotspotLabel(c.canonical_stop_match, c);
-                return (
-                  <div key={c.cluster_id}>
-                    {/* Outer glow ring — demand tier color */}
-                    <CircleMarker
-                      center={[c.centroid_lat, c.centroid_lon]}
-                      radius={radius + 6}
-                      pathOptions={{
-                        color: tierColor,
-                        fillColor: tierColor,
-                        fillOpacity: 0.12,
-                        weight: 0,
-                      }}
-                    />
-                    {/* Mid ring — cluster type color with solid stroke */}
-                    <CircleMarker
-                      center={[c.centroid_lat, c.centroid_lon]}
-                      radius={radius}
-                      pathOptions={{
-                        color: typeColor,
-                        fillColor: typeColor,
-                        fillOpacity: 0.28,
-                        weight: 2.5,
-                      }}
-                    >
-                      <Tooltip
-                        permanent={permanentLabelIds.has(c.cluster_id)}
-                        direction="top"
-                        offset={[0, -radius]}
-                      >
-                        <strong>{hl.text}</strong><br />
-                        <span style={{ fontSize: 11, color: "#666" }}>
-                          C-{c.cluster_id} · {(c.cluster_type || "TRUE_STOP").replace("_", " ")} · {hl.detail}
-                        </span><br />
-                        <span style={{ color: tierColor, fontWeight: 700 }}>{c.demand_tier}</span>
-                         · {c.point_count} pts · LF {lf}<br />
-                        <span style={{ fontSize: 11, color: "#666" }}>
-                          {c.avg_velocity_ms?.toFixed(2)} m/s avg
-                        </span>
-                      </Tooltip>
-                    </CircleMarker>
-                    {/* Inner number bubble — handled by ClusterNumber DivIcon */}
-                    <ClusterNumber cluster={c} />
-                  </div>
-                );
-              })}
-
-              {/* Verified canonical stops of this direction (registry). One
-                  marker per physical stop; reference only — they never move
-                  or rename a cluster. */}
+              {/* Verified canonical stops of this direction (registry): small
+                  white-ringed violet dots, one per physical stop. Reference
+                  only — they never move or rename a hotspot. */}
               {showStops && stops.map(st => (
                 <CircleMarker
                   key={`stop-${st.canonical_stop_id}`}
                   center={[st.latitude, st.longitude]}
-                  radius={5}
-                  pathOptions={{
-                    color: "#4a148c",
-                    fillColor: "#9c27b0",
-                    fillOpacity: 0.85,
-                    weight: 1.5,
-                  }}
+                  radius={4.5}
+                  pathOptions={{ ...STOP_STYLE, fillOpacity: anySelected ? 0.45 : 1, opacity: anySelected ? 0.45 : 1 }}
                 >
-                  <Tooltip direction="top">
-                    <strong>{st.canonical_name}</strong><br />
-                    <span style={{ fontSize: 11, color: "#666" }}>Verified stop · {st.canonical_stop_id}</span>
+                  <Tooltip
+                    key={permanentStopIds.has(st.canonical_stop_id) ? "p" : "h"}
+                    permanent={permanentStopIds.has(st.canonical_stop_id)}
+                    direction="right" offset={[6, 0]}
+                    className="rs-stop-label"
+                  >
+                    <strong>{st.canonical_name}</strong>
+                    {!permanentStopIds.has(st.canonical_stop_id) && (
+                      <><br /><span style={{ fontSize: 11, color: "#666" }}>Verified stop · {st.canonical_stop_id}</span></>
+                    )}
                   </Tooltip>
                 </CircleMarker>
               ))}
 
-              {/* Start marker */}
+              {/* Hotspots: one circle each on the DBSCAN centroid, fill = demand
+                  tier, solid outline when a verified stop names it, dashed for
+                  road / generic hotspots so they never read as stops. */}
+              {showCluster && labelled.map(({ c, hl, kind, type }) => {
+                const tierColor = DEMAND_COLORS[c.demand_tier] || "#555";
+                const outline = hotspotOutline(kind);
+                const selected = selectedId === c.cluster_id;
+                const dim = anySelected && !selected;
+                const radius = Math.max(7, Math.min(16, 5 + Math.sqrt(c.point_count || 0)));
+                const lf = typeof c.load_factor_pct === "number" ? c.load_factor_pct.toFixed(0) + "%" : "N/A";
+                const permanent = permanentClusterIds.has(c.cluster_id) && !selected;
+                return (
+                  <CircleMarker
+                    key={`hs-${c.cluster_id}`}
+                    center={[c.centroid_lat, c.centroid_lon]}
+                    radius={selected ? radius + 3 : radius}
+                    pathOptions={{
+                      color: selected ? "#ffffff" : "#e5e7eb",
+                      weight: selected ? 3 : outline.weight,
+                      dashArray: selected ? null : outline.dashArray,
+                      fillColor: tierColor,
+                      fillOpacity: dim ? 0.18 : 0.72,
+                      opacity: dim ? 0.35 : 0.95,
+                    }}
+                    eventHandlers={{
+                      click: (e) => { L.DomEvent.stopPropagation(e); setSelectedId(c.cluster_id); },
+                      popupclose: () => setSelectedId(id => (id === c.cluster_id ? null : id)),
+                    }}
+                  >
+                    <Tooltip
+                      key={permanent ? "p" : "h"}
+                      permanent={permanent}
+                      direction="top"
+                      offset={[0, -radius]}
+                      className="rs-hotspot-label"
+                    >
+                      {permanent ? hl.text : (
+                        <>
+                          <strong>{hl.text}</strong><br />
+                          <span style={{ fontSize: 11, color: "#666" }}>{type} · {c.demand_tier} demand</span>
+                        </>
+                      )}
+                    </Tooltip>
+                    <Popup className="rs-hotspot-popup" maxWidth={280}>
+                      <div className="rs-pop-name">{hl.text}</div>
+                      <div className="rs-pop-type">{type} · {hl.detail}</div>
+                      <div className="rs-pop-demand">
+                        <span className="rs-pop-tier" style={{ background: tierColor }}>{c.demand_tier} demand</span>
+                        peak {c.max_occupancy ?? "—"} · mean {Number(c.avg_occupancy ?? 0).toFixed(1)} passengers · LF {lf}
+                      </div>
+                      <div className="rs-pop-meta">
+                        {dirText}{c.peak_period ? ` · busiest ${c.peak_period}` : ""}
+                      </div>
+                      <div className="rs-pop-sub">
+                        C-{c.cluster_id} · {(c.cluster_type || "TRUE_STOP").replace("_", " ")} ·{" "}
+                        {c.point_count} readings · {Number(c.avg_velocity_ms ?? 0).toFixed(2)} m/s ·{" "}
+                        {c.centroid_lat.toFixed(5)}, {c.centroid_lon.toFixed(5)}
+                      </div>
+                    </Popup>
+                  </CircleMarker>
+                );
+              })}
+
+              {/* Start / end — single trip only (direction of travel). */}
               {!dayMode && filteredLogs.length > 0 && (
                 <CircleMarker
                   center={[filteredLogs[0].lat, filteredLogs[0].lon]}
-                  radius={11}
-                  pathOptions={{
-                    color: "#1b5e20",
-                    fillColor: "#2e7d32",
-                    fillOpacity: 1,
-                    weight: 2.5,
-                  }}
+                  radius={8}
+                  pathOptions={{ color: "#1b5e20", fillColor: "#2e7d32", fillOpacity: 1, weight: 2 }}
                 >
-                  <Tooltip permanent direction="top" offset={[0, -12]}>
+                  <Tooltip permanent direction="top" offset={[0, -10]}>
                     <strong style={{ color: "#2e7d32" }}>▶ START</strong>
                   </Tooltip>
                 </CircleMarker>
               )}
-
-              {/* End marker */}
               {!dayMode && filteredLogs.length > 1 && (
                 <CircleMarker
                   center={[filteredLogs[filteredLogs.length - 1].lat, filteredLogs[filteredLogs.length - 1].lon]}
-                  radius={11}
-                  pathOptions={{
-                    color: "#7f0000",
-                    fillColor: "#c62828",
-                    fillOpacity: 1,
-                    weight: 2.5,
-                  }}
+                  radius={8}
+                  pathOptions={{ color: "#7f0000", fillColor: "#c62828", fillOpacity: 1, weight: 2 }}
                 >
-                  <Tooltip permanent direction="top" offset={[0, -12]}>
+                  <Tooltip permanent direction="top" offset={[0, -10]}>
                     <strong style={{ color: "#c62828" }}>■ END</strong>
                   </Tooltip>
                 </CircleMarker>
               )}
             </MapContainer>
+
+            {/* Compact legend: what the heat measures + what each marker is. */}
+            <MapLegend
+              heat={showHeat ? "trip" : null}
+              items={[
+                showTrace && { key: "path", label: dayMode ? "Recorded trip paths" : "Recorded trip path", swatch: LEGEND_SWATCH.path },
+                showCluster && { key: "named", label: "Hotspot named by a verified stop", swatch: LEGEND_SWATCH.named },
+                showCluster && { key: "fallback", label: "Road / unnamed hotspot", swatch: LEGEND_SWATCH.fallback },
+                showStops && { key: "stop", label: "Verified stop", swatch: LEGEND_SWATCH.verified },
+              ].filter(Boolean)}
+            />
+            </>
           )}
 
           {/* ── Legend FAB ──────────────────────────────────────────── */}
@@ -820,16 +727,27 @@ export default function TripMap({
             className="tripmap-legend-fab"
             onClick={() => setShowLegendPanel(p => !p)}
           >
-            {showLegendPanel ? "✕ Close" : "📋 Legend"}
+            {showLegendPanel ? "✕ Close" : "📋 Details"}
           </button>
 
-          {/* ── Collapsible right-side legend panel ─────────────────── */}
+          {/* ── Collapsible right-side details panel ─────────────────── */}
           {showLegendPanel && (
             <div className="tripmap-legend-panel">
 
-              {/* Section 1: Clusters */}
               <div className="tlp-section">
-                <div className="tlp-title">Clusters</div>
+                <div className="tlp-title">Hotspot fill = demand tier</div>
+                {Object.entries(DEMAND_COLORS).map(([tier, color]) => (
+                  <div key={tier} className="tlp-row">
+                    <span className="tlp-dot" style={{ background: color }} />
+                    <span className="tlp-pill" style={{ background: color + "22", color, border: `1px solid ${color}55` }}>
+                      {tier}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="tlp-section">
+                <div className="tlp-title">Cluster types</div>
                 {Object.entries(CLUSTER_COLORS).map(([type, color]) => (
                   <div key={type} className="tlp-row">
                     <span className="tlp-dot" style={{ background: color }} />
@@ -838,25 +756,8 @@ export default function TripMap({
                 ))}
               </div>
 
-              {/* Section 2: Demand */}
               <div className="tlp-section">
-                <div className="tlp-title">Demand</div>
-                {Object.entries(DEMAND_COLORS).map(([tier, color]) => (
-                  <div key={tier} className="tlp-row">
-                    <span className="tlp-dot" style={{ background: color }} />
-                    <span
-                      className="tlp-pill"
-                      style={{ background: color + "22", color, border: `1px solid ${color}55` }}
-                    >
-                      {tier}
-                    </span>
-                  </div>
-                ))}
-              </div>
-
-              {/* Section 3: GPS Quality */}
-              <div className="tlp-section">
-                <div className="tlp-title">GPS Quality</div>
+                <div className="tlp-title">GPS quality (GPS detail layer)</div>
                 {Object.entries(QUALITY_COLORS).map(([q, color]) => (
                   <div key={q} className="tlp-row">
                     <span className="tlp-dot" style={{ background: color }} />
@@ -865,103 +766,42 @@ export default function TripMap({
                 ))}
               </div>
 
-              {/* Section 4: Map Elements */}
               <div className="tlp-section">
-                <div className="tlp-title">Map Elements</div>
+                <div className="tlp-title">More layers</div>
                 <div className="tlp-row">
-                  <span className="tlp-dot" style={{ background: "#2e7d32" }} />
-                  <span>Start</span>
-                </div>
-                <div className="tlp-row">
-                  <span className="tlp-dot" style={{ background: "#c62828" }} />
-                  <span>End</span>
-                </div>
-                <div className="tlp-row">
-                  <span className="tlp-dot" style={{ background: "#9c27b0" }} />
-                  <button className="tlp-mini-toggle" onClick={() => setShowStops(v => !v)}>
-                    Verified stops ({stops.length}){" "}
-                    <span style={{ color: showStops ? "#30d158" : "#888", fontWeight: 700 }}>
-                      {showStops ? "ON" : "OFF"}
+                  <span className="tlp-dot" style={{ background: "#7b1fa2" }} />
+                  <button className="tlp-mini-toggle" onClick={() => setShowBBox(v => !v)}>
+                    Corridor bounds{" "}
+                    <span style={{ color: showBBox ? "#30d158" : "#888", fontWeight: 700 }}>
+                      {showBBox ? "ON" : "OFF"}
                     </span>
                   </button>
                 </div>
                 <div className="tlp-row">
-                  <span style={{ width: 20, height: 3, background: "#42a5f5", display: "inline-block", borderRadius: 2, flexShrink: 0 }} />
-                  <span style={{ marginLeft: 2 }}>Corridor</span>
-                </div>
-                <div className="tlp-row">
-                  <span style={{ width: 20, height: 0, borderTop: "2px dashed #ff6f00", display: "inline-block", verticalAlign: "middle", flexShrink: 0 }} />
-                  <span style={{ marginLeft: 2 }}>{dayMode ? "Trip paths" : "Trip Path"}</span>
-                </div>
-                <div className="tlp-row">
-                  <span style={{ width: 20, height: 7, borderRadius: 3, background: "linear-gradient(to right,#1a237e,#1976d2,#00acc1,#ffd54f,#fb8c00,#c62828)", display: "inline-block", flexShrink: 0 }} />
-                  <span style={{ marginLeft: 2 }}>Heatmap</span>
+                  <span className="tlp-dot" style={{ background: "#7c3aed" }} />
+                  <span>Verified stops: {stops.length}</span>
                 </div>
               </div>
 
-              {/* Section 5: GPS Log Breakdown */}
               {stats && (
                 <div className="tlp-section">
                   <div className="tlp-title">GPS Logs</div>
-                  <div className="tlp-stat-row">
-                    <span style={{ color: "#2e7d32" }}>{stats.good}</span>
-                    <span>GOOD</span>
-                  </div>
-                  <div className="tlp-stat-row">
-                    <span style={{ color: "#f9a825" }}>{stats.acc}</span>
-                    <span>ACCEPTABLE</span>
-                  </div>
-                  <div className="tlp-stat-row">
-                    <span style={{ color: "#c62828" }}>{stats.poor}</span>
-                    <span>POOR</span>
-                  </div>
-                  <div className="tlp-stat-row">
-                    <span style={{ color: "#7b1fa2" }}>{stats.outOfCorridor}</span>
-                    <span>Off-Corridor</span>
-                  </div>
+                  <div className="tlp-stat-row"><span style={{ color: "#2e7d32" }}>{stats.good}</span><span>GOOD</span></div>
+                  <div className="tlp-stat-row"><span style={{ color: "#f9a825" }}>{stats.acc}</span><span>ACCEPTABLE</span></div>
+                  <div className="tlp-stat-row"><span style={{ color: "#c62828" }}>{stats.poor}</span><span>POOR</span></div>
+                  <div className="tlp-stat-row"><span style={{ color: "#7b1fa2" }}>{stats.outOfCorridor}</span><span>Off-Corridor</span></div>
                 </div>
               )}
 
-              {/* Section 6: Cluster Breakdown */}
               {stats && (
                 <div className="tlp-section">
                   <div className="tlp-title">Cluster Breakdown</div>
-                  <div className="tlp-stat-row">
-                    <span style={{ color: "#1565c0" }}>{stats.trueStops}</span>
-                    <span>True Stops</span>
-                  </div>
-                  <div className="tlp-stat-row">
-                    <span style={{ color: "#ef6c00" }}>{stats.queues}</span>
-                    <span>Queues</span>
-                  </div>
-                  <div className="tlp-stat-row">
-                    <span style={{ color: "#c62828" }}>{stats.moving}</span>
-                    <span>Moving</span>
-                  </div>
+                  <div className="tlp-stat-row"><span style={{ color: "#1565c0" }}>{stats.trueStops}</span><span>True Stops</span></div>
+                  <div className="tlp-stat-row"><span style={{ color: "#ef6c00" }}>{stats.queues}</span><span>Queues</span></div>
+                  <div className="tlp-stat-row"><span style={{ color: "#c62828" }}>{stats.moving}</span><span>Moving</span></div>
                 </div>
               )}
 
-              {/* Section 7: Heat Intensity */}
-              {showHeat && (
-                <div className="tlp-section">
-                  <div className="tlp-title">Heat Intensity</div>
-                  <div className="tlp-row" style={{ gap: 8 }}>
-                    <input
-                      type="range" min="0.4" max="2" step="0.1"
-                      value={intensity}
-                      onChange={(e) => setIntensity(parseFloat(e.target.value))}
-                      className="tlp-slider"
-                    />
-                    <span className="tlp-slider-val">{intensity.toFixed(1)}×</span>
-                  </div>
-                  <div className="tlp-heat-bar" />
-                  <div className="tlp-heat-labels">
-                    <span>Low</span><span>High</span>
-                  </div>
-                </div>
-              )}
-
-              {/* Section 8: Quality Filter */}
               <div className="tlp-section">
                 <div className="tlp-title">Quality Filter</div>
                 <div style={{ display: "flex", gap: 6 }}>

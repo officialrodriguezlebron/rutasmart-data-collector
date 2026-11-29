@@ -11,6 +11,9 @@ from app.models.published_stop_zone import PublishedStopZone
 from app.analytics.algorithms import GPSPoint, run_dbscan
 from app.analytics.corridor import match_to_corridor, haversine_m
 from app.analytics.cluster_evaluation import GROUND_TRUTH_STOPS
+from app.analytics.canonical_stop_match import (
+    BAND_NAMED, BAND_NEAR, CANDIDATES as _CANDIDATES, name_hotspots as _name_hotspots,
+)
 from app.security import require_role
 from app.analytics_cache import cached_analytics, run_heavy, trips_version, zones_version
 from app.rate_limit import (ADMIN_HEAVY_LIMIT, HEAVY_ANALYTICS_LIMIT, api_identity,
@@ -22,8 +25,23 @@ _NEAR_M   = 50.0
 _APPROX_M = 120.0
 
 
+def _canonical_zone_labels(points, direction):
+    """Names for stop zones from the ONE hotspot matcher (canonical_stop_match).
+
+    Same verified registry, bands, tie/contest rules and fallbacks (route road,
+    stable centroid label) as Demand Hotspots and the trip maps, so a zone and
+    the hotspot at the same place carry the same name. All zones of one
+    direction are named together so contests resolve exactly as for hotspots.
+    Returns one CanonicalStopMatch dict per (lat, lon), in order.
+    """
+    return [m.to_dict() for m in _name_hotspots(list(points), direction, _CANDIDATES)]
+
+
 def _nearest_gt_banded(lat: float, lon: float) -> tuple:
-    """Return (display_name, raw_gt_name) using 3-band distance logic."""
+    """(display_name, raw_gt_name) against the 70-stop EVALUATION ground truth.
+
+    Kept only for `nearest_gt_name`, which the evaluation views read. It is not
+    a zone's display name: that comes from _canonical_zone_labels()."""
     best_d, best_n = float("inf"), None
     for name, gt_lat, gt_lon in GROUND_TRUTH_STOPS:
         d = haversine_m(lat, lon, gt_lat, gt_lon)
@@ -371,6 +389,8 @@ def preview_stop_zones(
         stop_clusters = clusters
 
     stop_clusters.sort(key=lambda c: c.point_count, reverse=True)
+    snaps = [match_to_corridor(c.centroid_lat, c.centroid_lon, direction) for c in stop_clusters]
+    labels = _canonical_zone_labels([(round(sn[0], 7), round(sn[1], 7)) for sn in snaps], direction)
 
     return {
         "route_id":       route_id,
@@ -380,6 +400,8 @@ def preview_stop_zones(
         "clusters": [
             {
                 "cluster_id":      int(c.cluster_id),
+                "name":            m["display_name"],
+                "canonical_stop_match": m,
                 "centroid_lat":    round(snap[0], 7),
                 "centroid_lon":    round(snap[1], 7),
                 "point_count":     int(c.point_count),
@@ -389,8 +411,7 @@ def preview_stop_zones(
                 "load_factor_pct": round(getattr(c, "load_factor_pct", 0), 1),
                 "color":           TIER_COLOR.get(getattr(c, "demand_tier", "Normal"), "#1565c0"),
             }
-            for c in stop_clusters
-            for snap in (match_to_corridor(c.centroid_lat, c.centroid_lon, direction),)
+            for c, snap, m in zip(stop_clusters, snaps, labels)
         ],
     }
 
@@ -427,6 +448,7 @@ def get_published_stops_admin(
                 "stop_zones": [],
                 "message":    f"No stop zones published for direction {direction}.",
             }
+        labels = _canonical_zone_labels([(float(z.lat), float(z.lon)) for z in zones], direction)
         return {
             "route_id":       route_id,
             "direction":      direction,
@@ -437,6 +459,8 @@ def get_published_stops_admin(
             "stop_zones": [
                 {
                     "cluster_id":      z.cluster_id,
+                    "name":            m["display_name"],
+                    "canonical_stop_match": m,
                     "lat":             z.lat,
                     "lon":             z.lon,
                     "point_count":     z.point_count,
@@ -447,7 +471,7 @@ def get_published_stops_admin(
                     "color":           z.color,
                     "rank":            z.rank,
                 }
-                for z in zones
+                for z, m in zip(zones, labels)
             ],
         }
 
@@ -513,6 +537,7 @@ def get_public_stop_zones(
             "message":    f"Stop zones not yet published for {direction}.",
         }
 
+    labels = _canonical_zone_labels([(float(z.lat), float(z.lon)) for z in zones], direction)
     return {
         "route_id":             route_id,
         "direction":            direction,
@@ -523,7 +548,8 @@ def get_public_stop_zones(
         "stop_zones": [
             {
                 "cluster_id":      z.cluster_id,
-                "name":            _nearest_gt_banded(float(z.lat), float(z.lon))[0],
+                "name":            m["display_name"],
+                "canonical_stop_match": m,
                 "lat":             z.lat,
                 "lon":             z.lon,
                 "point_count":     z.point_count,
@@ -534,7 +560,7 @@ def get_public_stop_zones(
                 "color":           z.color,
                 "rank":            z.rank,
             }
-            for z in zones
+            for z, m in zip(zones, labels)
         ],
         "parameters": {"eps_m": 15.0, "min_samples": 10},
     }
@@ -634,8 +660,9 @@ def get_stop_zone_recommendations(
     scoped_trip_ids = sorted({tid for tids in trip_day_map.values() for tid in tids})
     points_by_trip = _cover_points(scoped_trip_ids, db)
 
+    labels = _canonical_zone_labels([(float(z.lat), float(z.lon)) for z in zones], direction)
     result_zones = []
-    for zone in zones:
+    for zone, label in zip(zones, labels):
         z_lat = float(zone.lat)
         z_lon = float(zone.lon)
 
@@ -645,12 +672,13 @@ def get_stop_zone_recommendations(
         coverage_pct = (days_covered / total_trip_days * 100) if total_trip_days else 0.0
         confidence   = "High" if coverage_pct >= 60 else "Medium" if coverage_pct >= 30 else "Low"
         demand_tier  = _map_tier(zone.demand_tier or "Normal")
-        name, nearest_gt = _nearest_gt_banded(z_lat, z_lon)
+        nearest_gt = _nearest_gt_banded(z_lat, z_lon)[1]
 
         result_zones.append({
             "cluster_id":            zone.cluster_id,
             "source":                "published",
-            "name":                  name,
+            "name":                  label["display_name"],
+            "canonical_stop_match":  label,
             "nearest_gt_name":       nearest_gt,
             "centroid_lat":          round(z_lat, 7),
             "centroid_lon":          round(z_lon, 7),
@@ -692,15 +720,13 @@ def get_action_items(request: Request, db: Session = Depends(get_db)):
     P3 — Consolidation candidate: Low-demand zone with High trip-day coverage (>=60%)
     """
     PHT_OFFSET = timedelta(hours=8)
-    MATCH_M    = 50.0
 
-    def _nearest_gt_local(lat: float, lon: float) -> Optional[str]:
-        best_d, best_n = MATCH_M, None
-        for name, gt_lat, gt_lon in GROUND_TRUTH_STOPS:
-            d = haversine_m(lat, lon, gt_lat, gt_lon)
-            if d < best_d:
-                best_d, best_n = d, name
-        return best_n
+    def _nearest_gt_local(lat: float, lon: float, direction: Optional[str] = None) -> Optional[str]:
+        """The verified canonical stop this zone is named after (NAMED or
+        NEAR, same matcher as every map), or None. Never the evaluation
+        ground truth, which is a separate dataset."""
+        m = _canonical_zone_labels([(lat, lon)], direction)[0]
+        return m["canonical_name"] if m["band"] in (BAND_NAMED, BAND_NEAR) else None
 
     def _period_local(h: int) -> str:
         if   6 <= h <  9: return "Morning Peak"
@@ -751,7 +777,7 @@ def get_action_items(request: Request, db: Session = Depends(get_db)):
         z_lat, z_lon = float(z.lat), float(z.lon)
         cov = _coverage_pct(z_lat, z_lon)
         if cov >= 60:
-            gt_name  = _nearest_gt_local(z_lat, z_lon)
+            gt_name  = _nearest_gt_local(z_lat, z_lon, z.direction)
             dir_disp = "Malanday → Recto" if z.direction == "MALANDAY-RECTO" else "Recto → Malanday"
             if gt_name:
                 headline_p1 = (
@@ -845,7 +871,7 @@ def get_action_items(request: Request, db: Session = Depends(get_db)):
         z_lat, z_lon = float(z.lat), float(z.lon)
         cov = _coverage_pct(z_lat, z_lon)
         if cov >= 60:
-            gt_name  = _nearest_gt_local(z_lat, z_lon)
+            gt_name  = _nearest_gt_local(z_lat, z_lon, z.direction)
             dir_disp = "Malanday → Recto" if z.direction == "MALANDAY-RECTO" else "Recto → Malanday"
             if gt_name:
                 headline_p3 = (

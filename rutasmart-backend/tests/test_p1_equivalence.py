@@ -59,7 +59,14 @@ def count_statements(db, fn):
 def test_preview_matches_per_trip_implementation(real_db, direction):
     before = old.preview_stop_zones(route_id="MR-001", direction=direction, db=real_db)
     after = new_preview(request=None, route_id="MR-001", direction=direction, db=real_db)
-    assert after == before
+    # Identical analytics; the only addition is each zone's name from the
+    # canonical matcher, at the position the zone would be published at.
+    strip = lambda z: {k: v for k, v in z.items() if k not in ("name", "canonical_stop_match")}
+    assert [strip(z) for z in after["clusters"]] == before["clusters"]
+    assert {k: v for k, v in after.items() if k != "clusters"} ==            {k: v for k, v in before.items() if k != "clusters"}
+    from app.analytics.canonical_stop_match import CANDIDATES, name_hotspots
+    want = name_hotspots([(z["centroid_lat"], z["centroid_lon"]) for z in after["clusters"]], direction, CANDIDATES)
+    assert [z["name"] for z in after["clusters"]] == [m.display_name for m in want]
     assert before["clusters"], "fixture must produce clusters for the test to mean anything"
 
 
@@ -83,7 +90,16 @@ def test_recommendations_match(real_db):
     for d in DIRS:
         before = old.get_stop_zone_recommendations(route_id="MR-001", direction=d, db=real_db)
         after = new_recs(request=None, route_id="MR-001", direction=d, db=real_db)
-        assert after == before
+        # Every analytical field is unchanged. Only the display NAME moved
+        # from the 70-stop evaluation ground truth to the canonical matcher
+        # every map uses (docs/HOTSPOT_COORDINATE_AUDIT.md section 13);
+        # nearest_gt_name still reports the evaluation stop.
+        label = lambda z: {k: v for k, v in z.items() if k not in ("name", "canonical_stop_match")}
+        assert [label(z) for z in after["zones"]] == [label(z) for z in before["zones"]]
+        assert {k: v for k, v in after.items() if k != "zones"} == \
+               {k: v for k, v in before.items() if k != "zones"}
+        for z in after["zones"]:
+            assert z["name"] == z["canonical_stop_match"]["display_name"] and z["name"].strip()
         assert before["zones"]
 
 
@@ -102,3 +118,24 @@ def test_preview_issues_a_fixed_number_of_queries(real_db):
     _, n = count_statements(real_db, lambda: new_preview(
         request=None, route_id="MR-001", direction=DIRS[0], db=real_db))
     assert n == 2                                 # completed trips + one bulk log query
+
+
+# ── Stop zone names come from the same matcher as every hotspot map ──────────
+
+@pytest.mark.parametrize("d", DIRS)
+def test_stop_zone_names_equal_hotspot_names_for_the_same_place(real_db, d):
+    from app.analytics.canonical_stop_match import CANDIDATES, name_hotspots
+    new_publish(route_id="MR-001", direction=d, db=real_db)
+    recs = new_recs(request=None, route_id="MR-001", direction=d, db=real_db)["zones"]
+    pub = new.get_public_stop_zones(route_id="MR-001", direction=d, db=real_db)["stop_zones"]
+    pts = [(z["centroid_lat"], z["centroid_lon"]) for z in recs]
+    want = [m.to_dict() for m in name_hotspots(pts, d, CANDIDATES)]
+    assert [z["canonical_stop_match"] for z in recs] == want
+    assert [z["name"] for z in pub] == [z["name"] for z in recs]          # public == admin
+    for z in recs + pub:
+        assert z["name"].strip() and z["name"] != "Unnamed demand hotspot"
+        assert not z["name"].lower().startswith(("near near", "new area near"))
+        m = z["canonical_stop_match"]
+        if m["physical_location_id"]:                # identity only on its own direction
+            s = next(s for s in CANDIDATES if s.canonical_stop_id == m["physical_location_id"])
+            assert s.serves(d)

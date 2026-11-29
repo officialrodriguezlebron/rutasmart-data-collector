@@ -597,3 +597,66 @@ No road is guessed in any of these cases.
 - **Far-side BOTH stops:** the four Oroquieta intersections (MNL-012/014/015/016) are recorded in both directions, but lie about 100 m from the Malanday → Recto polyline. As section 4 decided, they can only produce "Near" on that side; a regression test pins this.
 - **Duplicates:** no two eligible records lie within the 15 m duplicate radius.
 
+
+## 13. Map presentation and stop-zone names (2026-11-30)
+
+This section is a visualisation pass. **Unchanged:** DBSCAN, centroids, cluster ids and counts, occupancy, load factor, tiers, the registry, the matcher thresholds and `physical_location_id`.
+
+### 13.1 Stop-zone names come from the canonical matcher
+
+The stop-zone endpoints named zones from `GROUND_TRUTH_STOPS`, the 70-stop **evaluation** ground truth, with their own bands. This produced labels such as "near Mercury Drug Malanday" and "New area near …": a second naming system, which disagreed with Demand Hotspots for the same place.
+
+Every zone name now comes from `canonical_stop_match.name_hotspots()`, the same matcher, bands, tie and contest rules and road/generic fallbacks as every map. All zones of one direction are named together. This applies in:
+- `GET /public/route/{id}/stop-zones` (passenger map);
+- `GET /stop-zones/recommendations`;
+- `GET /stop-zones/preview`;
+- `GET /admin/route/{id}/published-stops?direction=`.
+
+Each zone carries `name` and the full `canonical_stop_match`.
+
+Action items cite a stop only when the matcher names the zone NAMED or NEAR. `nearest_gt_name` still reports the evaluation stop for the evaluation views.
+
+Every analytical field of these responses is unchanged; `test_p1_equivalence.py` checks this against the pre-optimisation implementation.
+
+### 13.2 Demand intensity (heat)
+
+**Metric.** Occupancy (passengers on board), the quantity the load factor and the tiers are computed from. It is not raw GPS density.
+
+**Trip / Day map** (`binnedDemandHeat`):
+1. **Bin.** Readings are summed per bin of about one heat radius on the ground at the current zoom (15–400 m).
+2. **Place.** Each bin sits at the occupancy-weighted mean of its own readings.
+3. **Weight.** w = min(1, bin sum / P98(bin sums)), linear.
+
+Without this, readings every 2–3 s overlapped into a single saturated band.
+
+**Why P98.** On the real fixture trips, a P95 cap turned 44–63% of street-zoom bins warm. P98 keeps 2–24% of bins hot and 41–98% cool at zooms 12–17.
+
+**Demand Hotspots.** One point per hotspot, w = min(1, mean occupancy × readings / P95), linear.
+
+**Rendering.**
+- leaflet.heat's zoom attenuation is off (the weights are already normalised).
+- The heat draws above the recorded path and below the markers.
+- The legend reads "Demand intensity", Low → High, and states the metric.
+- **Two fixes:** the legend gradient no longer collapses to solid red (a numeric `1.0` key sorted first), and the heat canvas no longer paints over the markers.
+
+### 13.3 Visual hierarchy
+
+**Trip / Day map:**
+- **On by default:** recorded path(s), demand heat, hotspots and verified stops.
+- **Off by default:** the corridor reference line, GPS detail and bounds. GPS detail is evenly sampled to at most 2,000 readings on a canvas renderer.
+- **Hotspot names:** a zoom-dependent budget of the strongest names, placed without overlap; the rest show on hover. Stop names appear from zoom 16.
+- **Markers:** a hotspot fill shows its demand tier. The outline is solid when a verified stop names the hotspot, and dashed for road or generic hotspots. Verified stops are small white-ringed violet dots.
+- **Selection:** one popup, with the rest of the map dimmed.
+- **The map is now portalled** to `<body>` from the Analytics Engine; rendered inline, the admin shell covered its left edge.
+
+**Demand Hotspots:**
+- layer toggles for heat, hotspots and corridor;
+- the same outline language;
+- selection dimming;
+- the shared legend.
+
+**Stop Zones:**
+- the zone name (the shared label) is the primary text, with a type chip (At / Near verified stop, Road hotspot, Demand hotspot), the direction and coordinates;
+- the page is per direction (no merged "Both directions" run);
+- the publish-preview maps name zones the same way and draw the registry stops instead of the hard-coded evaluation list.
+

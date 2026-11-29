@@ -17,10 +17,14 @@ import {
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../config/basemap";
 import {
+  getCanonicalStops,
   getPublishedStops,
   getStopZonePreview,
   publishStopZones,
 } from "../services/api";
+import { hotspotLabel } from "../utils/adminFormatters";
+import { STOP_STYLE, markerKind } from "../utils/mapPresentation";
+import { stopsForDirection } from "../utils/tripMapData";
 import "./StopZonePublishPreview.css";
 
 // ── Constants ─────────────────────────────────────────────────────────────
@@ -34,44 +38,9 @@ const DEMAND_COLORS = {
   Critical: "#ff453a",
 };
 
-// Ground truth stops — 70 field-verified stops (mirrors cluster_evaluation.py::GROUND_TRUTH_STOPS)
-const GT_STOPS = [
-  [14.7187,120.957,"MacArthur / Woodlands Drive"],[14.7183,120.957,"MacArthur / Del Pilar, Malanday"],
-  [14.718,120.957,"Malanday Terminal"],[14.7173,120.957,"Mercury Drug Malanday"],
-  [14.7155,120.958,"Marisyl School"],[14.7122,120.959,"MacArthur Hwy, Dalandanan"],
-  [14.7093,120.96,"MacArthur / Santiago Road"],[14.7085,120.96,"Ign Pharmacy"],
-  [14.7041,120.961,"Dalandanan Fire Sub-Station"],[14.7036,120.962,"Dalandanan Health Centre"],
-  [14.7022,120.962,"Santos Encarnacion Elem"],[14.7013,120.962,"Iglesia ni Cristo"],
-  [14.6988,120.963,"Galdrine Industrial Corp"],[14.697,120.964,"MacArthur / San Miguel"],
-  [14.6956,120.964,"Parish Church San Isidro"],[14.6929,120.964,"Jollibee Malinta"],
-  [14.6925,120.965,"Malinta Elementary School"],[14.6928,120.966,"MacArthur / Maysan Road"],
-  [14.6928,120.969,"Flying V Gas"],[14.6922,120.971,"South Supermarket"],
-  [14.6911,120.973,"Bureau of Telecom Training Institute"],[14.6899,120.974,"Karuhatan Public Market"],
-  [14.6886,120.975,"Macro LPG"],[14.6877,120.975,"MacArthur / San Francisco"],
-  [14.6862,120.976,"SM Center Valenzuela"],[14.6852,120.977,"MacArthur / Cayetano"],
-  [14.6837,120.978,"Novo Dep. Store"],[14.6815,120.979,"Bread of Life"],
-  [14.6779,120.98,"OLFU / Fatima University"],[14.6749,120.981,"Bearsea Auto Supply"],
-  [14.6732,120.982,"Calalang General Hospital"],[14.67,120.982,"CDC Manufacturing"],
-  [14.6677,120.982,"MacArthur / Del Monte"],[14.665,120.984,"Malabon / Victoneta Ave"],
-  [14.663,120.984,"Potrero Heights Elem School"],[14.6617,120.984,"MacArthur / Lanzones"],
-  [14.6601,120.984,"Floresco North Mortuary"],[14.6576,120.984,"Bonifacio Market"],
-  [14.6571,120.984,"Araneta Square Mall"],[14.6564,120.984,"Monumento"],
-  [14.6556,120.984,"Ever Gotesco Grand Central"],[14.6538,120.984,"McDonalds Rizal Ave"],
-  [14.6516,120.984,"Rizal Ave / Asistio"],[14.6488,120.984,"Rizal Ave / 8th Ave West"],
-  [14.6462,120.984,"Asia Trust Bank"],[14.6445,120.984,"CR3 / M.H. Del Pilar"],
-  [14.6412,120.984,"Banco De Oro Rizal Ave"],[14.64,120.984,"Baliwag Transit Bus Station"],
-  [14.6374,120.983,"Rizal Ave / Road 1"],[14.6362,120.982,"LRT R. Papa Station"],
-  [14.6334,120.981,"P. Sevilla / 2nd Ave West"],[14.632,120.981,"Rizal Ave / Jose Abad Santos"],
-  [14.6304,120.98,"Jose Abad Santos / Morong"],[14.629,120.979,"Jose Abad Santos / Corregidor"],
-  [14.6275,120.979,"Jose Abad Santos Ave"],[14.6257,120.979,"Jose Abad Santos / T. Bugallon"],
-  [14.6256,120.98,"T. Bugallon Street"],[14.6243,120.981,"T. Bugallon / Cavite"],
-  [14.623,120.982,"T. Mapua / New Antipolo"],[14.6219,120.982,"T. Mapua / Laguna"],
-  [14.6206,120.982,"Tomas Mapua / Batangas"],[14.6147,120.985,"Felix Huertas Manila"],
-  [14.613,120.984,"Quiricada / Felix Huertas"],[14.6115,120.984,"Felix Huertas 2"],
-  [14.6092,120.984,"Felix Huertas 3"],[14.6076,120.984,"Sulu Manila"],
-  [14.6073,120.986,"Quezon Blvd / P. Paredes"],[14.6048,120.985,"España Blvd / Quezon Blvd"],
-  [14.6031,120.985,"Claro M. Recto Ave / Quezon Blvd"],[14.6037,120.983,"Recto LRT"],
-];
+// Reference stops are the verified canonical registry (the same records that
+// name every zone), loaded per direction — not the 70-stop evaluation ground
+// truth, a separate dataset that used to be hard-coded here.
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 function haversineM(a, b) {
@@ -86,6 +55,10 @@ function haversineM(a, b) {
 // Normalise lat/lon field name variations from backend responses
 const sLat = s => s.centroid_lat ?? s.latitude ?? s.lat ?? 0;
 const sLon = s => s.centroid_lon ?? s.longitude ?? s.lon ?? 0;
+
+/** A zone's name from the backend matcher (same formatter as every map). */
+const zoneLabel = s => hotspotLabel(s.canonical_stop_match,
+  { cluster_id: s.cluster_id, centroid_lat: sLat(s), centroid_lon: sLon(s) });
 
 function computeDiff(published, pending) {
   const matchedPub = new Set();
@@ -158,7 +131,15 @@ function stopRecommendation(tier, pointCount) {
 }
 
 // ── Mini map column ───────────────────────────────────────────────────────
-function MiniMap({ stops, color, selfRef, otherRef, isSyncing, onSelectStop }) {
+function MiniMap({ stops, color, direction, selfRef, otherRef, isSyncing, onSelectStop }) {
+  const [refStops, setRefStops] = useState([]);
+  useEffect(() => {
+    let cancelled = false;
+    getCanonicalStops(direction)
+      .then(r => { if (!cancelled) setRefStops(stopsForDirection(r.data, direction)); })
+      .catch(() => { if (!cancelled) setRefStops([]); });
+    return () => { cancelled = true; };
+  }, [direction]);
   return (
     <div style={{
       flex: 1, borderRadius: 10, overflow: "hidden",
@@ -173,13 +154,14 @@ function MiniMap({ stops, color, selfRef, otherRef, isSyncing, onSelectStop }) {
         <TileLayer attribution={TILE_ATTRIBUTION} url={TILE_URL} maxZoom={TILE_MAX_ZOOM} />
         <MapSyncer selfRef={selfRef} otherRef={otherRef} isSyncing={isSyncing} />
 
-        {/* Ground truth stops — gray outline, always rendered for alignment reference */}
-        {GT_STOPS.map(([la, lo, name], i) => (
-          <CircleMarker key={`gt-${i}`} center={[la, lo]} radius={4}
-            pathOptions={{ color: "#8e8e93", fillColor: "#8e8e93", fillOpacity: 0.55, weight: 1 }}
+        {/* Verified canonical stops of this direction — small violet dots,
+            the same style as the trip map, for alignment reference. */}
+        {refStops.map(st => (
+          <CircleMarker key={`stop-${st.canonical_stop_id}`} center={[st.latitude, st.longitude]} radius={3.5}
+            pathOptions={STOP_STYLE}
           >
             <Tooltip direction="top" sticky>
-              <span style={{ fontSize: 11 }}>{name}</span>
+              <span style={{ fontSize: 11 }}><strong>{st.canonical_name}</strong> · verified stop</span>
             </Tooltip>
           </CircleMarker>
         ))}
@@ -189,12 +171,14 @@ function MiniMap({ stops, color, selfRef, otherRef, isSyncing, onSelectStop }) {
           const la = sLat(s), lo = sLon(s);
           if (!la || !lo) return null;
           const tier = ADMIN_TIER[s.demand_tier] || { label: "Low Demand", color };
+          const hl = zoneLabel(s);
           return (
             <CircleMarker key={`s-${i}`} center={[la, lo]} radius={7}
               pathOptions={{ color: "#fff", fillColor: tier.color, fillOpacity: 0.88, weight: 1.5 }}
               eventHandlers={{ click: () => onSelectStop?.(s) }}
             >
               <Tooltip direction="top" permanent={false}>
+                <strong>{hl.text}</strong> <span style={{ fontSize: 10.5, color: "#666" }}>· {markerKind(hl).type}</span><br />
                 <span style={{ color: tier.color, fontWeight: 700 }}>{tier.label}</span>
                 {s.peak_period && <> · {s.peak_period}</>}
                 {s.point_count != null && <><br />{s.point_count} activity pings</>}
@@ -439,6 +423,7 @@ export default function StopZonePublishPreview({
                 key={`${direction}-live`}
                 stops={cur.published}
                 color="#30d158"
+                direction={direction}
                 selfRef={leftRef}
                 otherRef={rightRef}
                 isSyncing={isSyncing}
@@ -488,6 +473,7 @@ export default function StopZonePublishPreview({
                 key={`${direction}-pending`}
                 stops={cur.pending}
                 color="#ffd60a"
+                direction={direction}
                 selfRef={rightRef}
                 otherRef={leftRef}
                 isSyncing={isSyncing}
@@ -551,6 +537,12 @@ export default function StopZonePublishPreview({
               >x</button>
               <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-start" }}>
                 <div style={{ flex: "1 1 200px" }}>
+                  <div style={{ fontSize: 14, fontWeight: 800, color: "rgba(255,255,255,0.92)", marginBottom: 2 }}>
+                    {zoneLabel(selectedStop).text}
+                  </div>
+                  <div style={{ fontSize: 11, color: "rgba(255,255,255,0.45)", marginBottom: 6 }}>
+                    {markerKind(zoneLabel(selectedStop)).type} · {zoneLabel(selectedStop).detail}
+                  </div>
                   <div style={{ fontWeight: 700, color: tier.color, marginBottom: 4 }}>{tier.label}</div>
                   <div style={{ color: "rgba(255,255,255,0.55)", marginBottom: 2 }}>
                     Peak period: <strong style={{ color: "rgba(255,255,255,0.80)" }}>{selectedStop.peak_period || "—"}</strong>

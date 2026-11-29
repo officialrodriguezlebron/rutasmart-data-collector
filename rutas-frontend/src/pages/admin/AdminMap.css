@@ -549,3 +549,12 @@
   font-weight: 600;
   line-height: 1.45;
 }
+
+/* Layer toggles above the Demand Hotspots map (calm default: all three on). */
+.admin-map-layers { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 8px; }
+.admin-map-layer {
+  padding: 4px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600; cursor: pointer;
+  background: rgba(255,255,255,0.05); color: rgba(255,255,255,0.62);
+  border: 1px solid rgba(255,255,255,0.14);
+}
+.admin-map-layer.is-on { background: rgba(66,165,245,0.16); color: #e5f2ff; border-color: rgba(66,165,245,0.45); }
