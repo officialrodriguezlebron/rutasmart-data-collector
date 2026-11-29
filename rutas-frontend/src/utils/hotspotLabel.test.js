@@ -1,0 +1,151 @@
+// node --test   Demand Hotspots labels and the map's basemap/marker wiring.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join } from "node:path";
+import {
+  hotspotLabel, HOTSPOT_BAND, HOTSPOT_LABEL_TONE, UNNAMED_HOTSPOT_LABEL, DEMAND_COLOR,
+} from "./adminFormatters.js";
+import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../config/basemap.js";
+
+const SRC = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+const read = (rel) => readFileSync(join(SRC, rel), "utf8");
+const OLD_LABEL = "No nearby field stop identified";
+
+const named = { band: "NAMED", display_name: "Mercury Drug Store (Malanday)",
+  canonical_stop_id: "STOP-VAL-005", canonical_name: "Mercury Drug Store (Malanday)",
+  distance_m: 31.4, alternative_stop_name: null, contested: false };
+
+// ── labels ───────────────────────────────────────────────────────────────────
+
+test("a named hotspot shows the verified canonical name exactly", () => {
+  const l = hotspotLabel(named);
+  assert.equal(l.band, HOTSPOT_BAND.NAMED);
+  assert.equal(l.text, "Mercury Drug Store (Malanday)");
+  assert.equal(l.detail, "31 m from verified stop");
+  assert.equal(l.tone, "named");
+});
+
+test("a nearby hotspot shows Near <name>", () => {
+  const l = hotspotLabel({ ...named, band: "NEAR", display_name: "Near Mercury Drug Store (Malanday)", distance_m: 112.6 });
+  assert.equal(l.text, "Near Mercury Drug Store (Malanday)");
+  assert.equal(l.detail, "113 m from verified stop");
+  assert.equal(l.tone, "near");
+});
+
+test("tie and contest details are carried for the popup", () => {
+  const l = hotspotLabel({ ...named, band: "NEAR", alternative_stop_name: "Marisyl School", contested: true });
+  assert.equal(l.alternative, "Marisyl School");
+  assert.equal(l.contested, true);
+});
+
+test("an unmatched hotspot is an Unnamed demand hotspot, with no invented name", () => {
+  const l = hotspotLabel({ band: "UNNAMED", display_name: "Unnamed demand hotspot",
+    canonical_stop_id: null, canonical_name: null, distance_m: 412.0,
+    nearest_canonical_stop_id: "STOP-VAL-005" });
+  assert.equal(l.text, "Unnamed demand hotspot");
+  assert.equal(l.text, UNNAMED_HOTSPOT_LABEL);
+  assert.equal(l.detail, null);
+  assert.equal(l.tone, "unnamed");
+});
+
+test("missing, malformed or obsolete payloads never show a stale name", () => {
+  for (const m of [undefined, null, {}, { band: "NAMED" }, { band: "NEAR", canonical_name: "X" },
+                   { band: "NAMED", canonical_name: "  ", distance_m: 5 },
+                   { band: "MATCHED", canonical_name: "X", distance_m: 5 },
+                   // the old field_stop_match shape is not understood as a name
+                   { status: "matched", stop_name: "Isetann", distance_m: 71 }]) {
+    assert.equal(hotspotLabel(m).text, UNNAMED_HOTSPOT_LABEL, JSON.stringify(m));
+  }
+});
+
+test("a named hotspot passes its shared physical identity through", () => {
+  assert.equal(hotspotLabel({ ...named, physical_location_id: "STOP-VAL-005" }).physicalLocationId, "STOP-VAL-005");
+});
+
+test("near and unnamed hotspots never carry a physical identity", () => {
+  // even if a payload wrongly included one, only NAMED may assert identity
+  assert.equal(hotspotLabel({ ...named, band: "NEAR", physical_location_id: "STOP-VAL-005" }).physicalLocationId, null);
+  assert.equal(hotspotLabel({ band: "UNNAMED", physical_location_id: "STOP-VAL-005" }).physicalLocationId, null);
+  assert.equal(hotspotLabel(null).physicalLocationId, null);
+});
+
+test("opposite-direction hotspots at one place share identity, not analytics", () => {
+  const mr = { cluster_id: 4, centroid_lat: 14.7178, point_count: 30, avg_occupancy: 10,
+    canonical_stop_match: { ...named, physical_location_id: "STOP-VAL-005", distance_m: 35 } };
+  const rm = { cluster_id: 2, centroid_lat: 14.7171, point_count: 30, avg_occupancy: 20,
+    canonical_stop_match: { ...named, physical_location_id: "STOP-VAL-005", distance_m: 42 } };
+  const [a, b] = [mr, rm].map((c) => hotspotLabel(c.canonical_stop_match));
+  assert.equal(a.physicalLocationId, b.physicalLocationId);
+  assert.notEqual(mr.centroid_lat, rm.centroid_lat);        // two records, untouched
+  assert.notEqual(mr.avg_occupancy, rm.avg_occupancy);
+});
+
+test("the old misleading label is gone from every source file", () => {
+  const hits = [];
+  const walk = (dir) => {
+    for (const f of readdirSync(dir)) {
+      const p = join(dir, f);
+      if (statSync(p).isDirectory()) walk(p);
+      else if (/\.(jsx?|css)$/.test(f) && !f.endsWith(".test.js") && readFileSync(p, "utf8").includes(OLD_LABEL)) hits.push(p);
+    }
+  };
+  walk(SRC);
+  assert.deepEqual(hits, []);
+});
+
+test("every label tone has a colour, separate from the demand palette", () => {
+  for (const tone of ["named", "near", "unnamed"]) assert.ok(HOTSPOT_LABEL_TONE[tone]);
+  const tier = new Set(Object.values(DEMAND_COLOR));
+  for (const c of Object.values(HOTSPOT_LABEL_TONE)) assert.ok(!tier.has(c));
+});
+
+// ── the Demand Hotspots page wiring ──────────────────────────────────────────
+
+const page = read("pages/admin/AdminMap.jsx");
+
+test("demand-tier colours are unchanged and still drive the marker fill", () => {
+  assert.deepEqual(DEMAND_COLOR, { Normal: "#30d158", Moderate: "#ffd60a", High: "#ff9f0a", Critical: "#ff453a" });
+  assert.match(page, /fillColor=\{DEMAND_COLOR\[c\.demand_tier\]/);
+});
+
+test("markers sit on the DBSCAN centroid, never on a stop coordinate", () => {
+  assert.match(page, /center=\{\[c\.centroid_lat, c\.centroid_lon\]\}/);
+  assert.doesNotMatch(page, /canonical_stop_match[^\n]*\b(latitude|longitude)\b/);
+});
+
+test("marker tooltip, popup and sidebar all use the same label", () => {
+  assert.equal((page.match(/hotspotLabel\(c\.canonical_stop_match\)/g) || []).length, 2);  // marker + row
+  assert.match(page, /<Tooltip[^>]*>\{hl\.text\}<\/Tooltip>/);
+  assert.match(page, /admin-map-popup-name">\{hl\.text\}/);
+  assert.match(page, /Detected hotspot \{c\.cluster_id\}/);   // identification kept
+  assert.doesNotMatch(page, /fieldStopLabel|field_stop_match/);
+});
+
+test("popups, zoom control, corridor path and fly-to are still wired", () => {
+  assert.match(page, /<Popup className="admin-map-popup">/);
+  assert.match(page, /zoomControl/);
+  assert.match(page, /<Polyline positions=\{corridorPath\}/);
+  assert.match(page, /setFlyTarget\(\{ lat: c\.centroid_lat, lon: c\.centroid_lon/);
+});
+
+// ── basemap ──────────────────────────────────────────────────────────────────
+
+test("basemap keeps a keyless tile URL, attribution and max zoom", () => {
+  assert.match(TILE_URL, /^https:\/\/.+\{z\}\/\{x\}\/\{y\}/);
+  assert.doesNotMatch(TILE_URL, /api_?key|access_token|\{key\}/i);
+  assert.match(TILE_ATTRIBUTION, /OpenStreetMap/);
+  assert.ok(TILE_MAX_ZOOM >= 18);
+  assert.match(page, /<TileLayer url=\{TILE_URL\} attribution=\{TILE_ATTRIBUTION\}/);
+});
+
+test("the muted basemap is scoped to the tile pane of this map only", () => {
+  const css = read("pages/admin/AdminMap.css");
+  assert.match(page, /className="admin-map-muted"/);
+  const rule = css.match(/\.admin-map-muted ([^{]+)\{([^}]*)\}/);
+  assert.ok(rule, "muted rule present");
+  assert.equal(rule[1].trim(), ".leaflet-tile-pane");          // tiles only, not markers or controls
+  assert.match(rule[2], /filter:/);
+  // the shared rule every other map uses is untouched
+  assert.match(read("index.css"), /\.leaflet-tile-pane \{\s*filter: invert\(1\) hue-rotate\(180deg\) brightness\(0\.92\) contrast\(0\.88\) saturate\(0\.55\);/);
+});

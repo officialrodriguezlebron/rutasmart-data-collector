@@ -44,58 +44,53 @@ export const phtTimeStr = (utcStr) => {
   });
 };
 
-/* ── Nearest field-reported stop ─────────────────────────────────────────────
- * The backend may attach an optional `field_stop_match` to a detected
- * hotspot. It is a label drawn from passenger and conductor field findings,
- * NOT from the manuscript's evaluation ground truth and NOT from the
- * published passenger zones. It never changes a cluster metric.
+/* ── Hotspot label from the verified canonical stops ─────────────────────────
+ * The backend (app/analytics/canonical_stop_match.py) decides every hotspot
+ * name and attaches it as `canonical_stop_match`. This only formats it; it
+ * never matches or measures anything itself, so there is one matching
+ * implementation, not two.
  *
- * Three states, and the wording stays honest about which one it is:
- *   matched       the name is asserted
- *   needs_review  the name is shown but flagged as unconfirmed
- *   unmatched     no name at all, rather than a guess
+ * Three bands, and the wording says exactly which one it is:
+ *   NAMED     within 75 m of a verified stop      "Mercury Drug Store (Malanday)"
+ *   NEAR      75–150 m, or two stops equally close "Near Mercury Drug Store (Malanday)"
+ *   UNNAMED   no verified stop within 150 m        "Unnamed demand hotspot"
  *
- * Any missing or unrecognised payload falls back to the unmatched wording,
- * so an older backend that sends no label renders exactly as before.
+ * An unnamed hotspot is still a valid detected hotspot; it simply has no
+ * verified stop to borrow a name from, and none is invented. A missing or
+ * unrecognised payload (e.g. an older backend) renders as UNNAMED rather
+ * than showing a stale name.
  */
-export const FIELD_STOP_STATUS = {
-  MATCHED: "matched",
-  NEEDS_REVIEW: "needs_review",
-  UNMATCHED: "unmatched",
-};
+export const HOTSPOT_BAND = { NAMED: "NAMED", NEAR: "NEAR", UNNAMED: "UNNAMED" };
+export const UNNAMED_HOTSPOT_LABEL = "Unnamed demand hotspot";
 
-export function fieldStopLabel(match) {
-  const status = match?.status;
-  const name = match?.stop_name;
+export function hotspotLabel(match) {
+  const band = match?.band;
+  const name = typeof match?.canonical_name === "string" ? match.canonical_name.trim() : "";
   const d = match?.distance_m;
   const metres = Number.isFinite(d) ? Math.round(d) : null;
 
-  if (status === FIELD_STOP_STATUS.MATCHED && name && metres != null) {
+  if ((band === HOTSPOT_BAND.NAMED || band === HOTSPOT_BAND.NEAR) && name && metres != null) {
+    const named = band === HOTSPOT_BAND.NAMED;
     return {
-      status,
-      text: `Near ${name} · ${metres} m from field stop`,
-      tone: "matched",
+      band,
+      text: named ? name : `Near ${name}`,
+      detail: `${metres} m from verified stop`,
+      alternative: match.alternative_stop_name || null,
+      contested: Boolean(match.contested),
+      tone: named ? "named" : "near",
+      // Shared physical place across directions; the backend sets it for
+      // NAMED only, and it is passed through, never inferred here.
+      physicalLocationId: named ? (match.physical_location_id || null) : null,
     };
   }
-  if (status === FIELD_STOP_STATUS.NEEDS_REVIEW && name && metres != null) {
-    return {
-      status,
-      text: `Near ${name} · Match needs review · ${metres} m away`,
-      tone: "review",
-    };
-  }
-  return {
-    status: FIELD_STOP_STATUS.UNMATCHED,
-    text: "Detected hotspot · No nearby field stop identified",
-    tone: "none",
-  };
+  return { band: HOTSPOT_BAND.UNNAMED, text: UNNAMED_HOTSPOT_LABEL, detail: null,
+           alternative: null, contested: false, tone: "unnamed", physicalLocationId: null };
 }
 
-/* Colour for the three states. Deliberately NOT the demand-tier palette:
- * these say how trustworthy a name is, not how busy a stop is, and reusing
- * the tier colours is exactly the confusion the earlier legend work removed. */
-export const FIELD_STOP_TONE = {
-  matched: "var(--rs-text-2)",
-  review:  "var(--rs-text-3)",
-  none:    "var(--rs-text-3)",
+/* Colour for the three bands. Deliberately NOT the demand-tier palette:
+ * these say how a hotspot is named, not how busy it is. */
+export const HOTSPOT_LABEL_TONE = {
+  named:   "var(--rs-text)",
+  near:    "var(--rs-text-2)",
+  unnamed: "var(--rs-text-3)",
 };

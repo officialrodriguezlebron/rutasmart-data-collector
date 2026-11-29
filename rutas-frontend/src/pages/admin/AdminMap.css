@@ -406,8 +406,29 @@
   font-size: 13px;
   font-weight: 700;
   color: white;
-  margin-bottom: 8px;
+  margin-bottom: 2px;
   line-height: 1.3;
+}
+
+/* The detection run's own identifier, kept under the name so hotspot
+   identification and stop naming stay distinct. */
+.admin-map-popup-id {
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.55);
+  margin-bottom: 8px;
+}
+
+/* ── Muted basemap, Demand Hotspots only ──────────────────────────────────
+   The shared OSM tiles (src/config/basemap.js) always carry street and place
+   labels, and no keyless label-free tile set is configured. On this page the
+   tiles are pushed further back than the global dark treatment in
+   index.css — darker, lower contrast, nearly grey — so labels recede and the
+   corridor and hotspot markers carry the view. Scoped to this map's
+   container: the tile pane only, so markers, the corridor line, popups,
+   tooltips, zoom controls and the attribution keep their exact colours.
+   Other maps keep the global rule. */
+.admin-map-muted .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(180deg) brightness(0.62) contrast(0.62) saturate(0.12);
 }
 
 /* Leaflet zoom control dark */

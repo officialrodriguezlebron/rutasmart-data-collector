@@ -12,7 +12,7 @@ import {
 } from "../services/api";
 import { fetchMergedCorridor } from "../components/admin";
 import { createLatestGate, isAbortError } from "../utils/latestRequest";
-import { fieldStopLabel } from "../utils/adminFormatters";
+import { hotspotLabel } from "../utils/adminFormatters";
 import TripMap from "./TripMap";
 import "./AnalyticsEngine.css";
 
@@ -1188,18 +1188,18 @@ export default function AnalyticsEngine() {
                                     {TYPE_LABEL[c.cluster_type] || c.cluster_type} · {c.point_count} pts ·{" "}
                                     <span style={{ color:tier.txt, fontWeight:600 }}>{c.demand_tier}</span>
                                   </div>
-                                  {/* Nearest field-reported stop, when the
-                                      backend supplies one. A separate dataset
-                                      from the evaluation ground truth and from
-                                      the published zones; it changes no metric
+                                  {/* Verified-canonical-stop label from the
+                                      backend. A separate dataset from the
+                                      evaluation ground truth and from the
+                                      published zones; it changes no metric
                                       shown on this card. */}
                                   <div style={{
                                     fontSize:10.5, marginTop:2,
                                     color:"var(--color-text-tertiary)",
                                     overflow:"hidden", textOverflow:"ellipsis",
                                     whiteSpace:"nowrap",
-                                  }} title={fieldStopLabel(c.field_stop_match).text}>
-                                    {fieldStopLabel(c.field_stop_match).text}
+                                  }} title={hotspotLabel(c.canonical_stop_match).text}>
+                                    {hotspotLabel(c.canonical_stop_match).text}
                                   </div>
                                 </div>
                                 {/* Load factor */}

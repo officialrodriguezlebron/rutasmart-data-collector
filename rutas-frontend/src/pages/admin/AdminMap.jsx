@@ -1,12 +1,12 @@
 import { useState, useEffect } from "react";
 import { Link } from "react-router-dom";
-import { MapContainer, TileLayer, CircleMarker, Polyline, Popup, useMap } from "react-leaflet";
+import { MapContainer, TileLayer, CircleMarker, Polyline, Popup, Tooltip, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../../config/basemap";
 import { getStopZoneRecommendations } from "../../services/api";
 import { CORRIDOR, RETURN_CORRIDOR } from "../../data/corridor";
-import { DEMAND_COLOR, fieldStopLabel, FIELD_STOP_TONE } from "../../utils/adminFormatters";
+import { DEMAND_COLOR, hotspotLabel, HOTSPOT_LABEL_TONE } from "../../utils/adminFormatters";
 import {
   DataStatusBadge, DataProvenanceNotice,
   useCorridorAnalytics, DEF,
@@ -303,6 +303,7 @@ export default function AdminMap() {
                   center={[14.65, 120.97]}
                   zoom={13}
                   style={{ width: "100%" }}
+                  className="admin-map-muted"
                   zoomControl
                 >
                   <TileLayer url={TILE_URL} attribution={TILE_ATTRIBUTION} maxZoom={TILE_MAX_ZOOM} />
@@ -314,7 +315,12 @@ export default function AdminMap() {
                   {/* Detected hotspots: filled circles, coloured by demand
                       tier. Radius carries point count so a busier hotspot
                       reads as larger, but colour is the tier. */}
-                  {hotspots.map(c => (
+                  {hotspots.map(c => {
+                    /* The marker sits on the DBSCAN centroid. The label only
+                       names it; the verified stop's coordinate is never used
+                       to place it. */
+                    const hl = hotspotLabel(c.canonical_stop_match);
+                    return (
                     <CircleMarker
                       key={`hs-${c.cluster_id}`}
                       center={[c.centroid_lat, c.centroid_lon]}
@@ -324,11 +330,11 @@ export default function AdminMap() {
                       color="rgba(0,0,0,0.35)"
                       weight={1}
                     >
+                      <Tooltip direction="top" offset={[0, -8]}>{hl.text}</Tooltip>
                       <Popup className="admin-map-popup">
                         <div className="admin-map-popup-inner">
-                          <div className="admin-map-popup-name">
-                            Detected hotspot {c.cluster_id}
-                          </div>
+                          <div className="admin-map-popup-name">{hl.text}</div>
+                          <div className="admin-map-popup-id">Detected hotspot {c.cluster_id}</div>
                           <div style={{ display: "flex", gap: 6, marginBottom: 8, flexWrap: "wrap" }}>
                             <span style={{
                               background: (DEMAND_COLOR[c.demand_tier] || "#8e9ab0") + "28",
@@ -345,35 +351,30 @@ export default function AdminMap() {
                             {c.peak_period && ` Busiest period ${c.peak_period}.`}
                             {c.point_count != null && ` ${c.point_count.toLocaleString()} recorded observations.`}
                           </div>
-                          {/* Nearest field-reported stop, when the backend
-                              supplies one. Field findings are a separate
-                              dataset from the published zones and from the
-                              evaluation ground truth; an unmatched hotspot
-                              says so rather than borrowing a nearby name. */}
-                          {(() => {
-                            const fs = fieldStopLabel(c.field_stop_match);
-                            return (
-                              <div style={{
-                                marginTop: 8, paddingTop: 8,
-                                borderTop: "1px solid rgba(255,255,255,0.12)",
-                                fontSize: 11, lineHeight: 1.5,
-                                color: FIELD_STOP_TONE[fs.tone],
-                              }}>
-                                {fs.text}
-                                {c.field_stop_match?.ambiguous
-                                  && c.field_stop_match?.alternative_stop_name
-                                  && ` Also close to ${c.field_stop_match.alternative_stop_name}.`}
-                                {/* Two hotspots cannot both BE one stop, so
-                                    only the nearest asserts it. */}
-                                {c.field_stop_match?.contested
-                                  && " Another detected hotspot sits closer to this stop."}
-                              </div>
-                            );
-                          })()}
+                          {/* How the name was decided. Verified canonical
+                              stops are a separate dataset from the published
+                              zones and from the evaluation ground truth; an
+                              unnamed hotspot says so rather than borrowing a
+                              nearby name. */}
+                          <div style={{
+                            marginTop: 8, paddingTop: 8,
+                            borderTop: "1px solid rgba(255,255,255,0.12)",
+                            fontSize: 11, lineHeight: 1.5,
+                            color: HOTSPOT_LABEL_TONE[hl.tone],
+                          }}>
+                            {hl.detail
+                              ? `${hl.detail}.`
+                              : "No verified stop within 150 m."}
+                            {hl.alternative && ` Also close to ${hl.alternative}.`}
+                            {/* Two hotspots cannot both BE one stop, so only
+                                the nearest carries the plain name. */}
+                            {hl.contested && " Another detected hotspot sits closer to this stop."}
+                          </div>
                         </div>
                       </Popup>
                     </CircleMarker>
-                  ))}
+                    );
+                  })}
 
                 </MapContainer>
 
@@ -502,27 +503,23 @@ export default function AdminMap() {
                     {listTab === "hotspots"
                       ? shownRows.map(c => {
                           const col = DEMAND_COLOR[c.demand_tier] || "#8e9ab0";
-                          /* The cluster id is an internal label from the
-                             detection run and means nothing to an inspector,
-                             so it is not shown. Where the backend supplies a
-                             nearest field-reported stop the row names it, and
-                             says plainly when the match is unconfirmed or
-                             absent — inventing a name would be worse than
-                             none. */
-                          const fs = fieldStopLabel(c.field_stop_match);
+                          /* Same label as the marker and popup: a verified
+                             stop name, "Near <stop>", or "Unnamed demand
+                             hotspot" — never an invented name. */
+                          const hl = hotspotLabel(c.canonical_stop_match);
                           return (
                             <button
                               key={`hsrow-${c.cluster_id}`}
                               onClick={() => setFlyTarget({ lat: c.centroid_lat, lon: c.centroid_lon, tick: Date.now() })}
                               className="admin-map-row"
-                              title={`${fs.text} — peak ${c.max_occupancy} passengers, ${c.demand_tier} demand`}
-                              aria-label={`${fs.text}, peak ${c.max_occupancy} passengers, ${c.demand_tier} demand`}
+                              title={`${hl.text} — peak ${c.max_occupancy} passengers, ${c.demand_tier} demand`}
+                              aria-label={`${hl.text}, peak ${c.max_occupancy} passengers, ${c.demand_tier} demand`}
                             >
                               <span className="admin-map-row-dot" style={{ background: col }} />
                               <span className="admin-map-row-name">
                                 <span className="admin-map-row-kind admin-map-row-fieldstop"
-                                      style={{ color: FIELD_STOP_TONE[fs.tone] }}>
-                                  {fs.text}
+                                      style={{ color: HOTSPOT_LABEL_TONE[hl.tone] }}>
+                                  {hl.text}
                                 </span>
                                 <span className="admin-map-row-peak">
                                   Peak {c.max_occupancy} passengers

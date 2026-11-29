@@ -8,11 +8,11 @@ from typing import List, Dict, Optional
 
 
 class FieldStopMatchOut(BaseModel):
-    """Nearest field-reported stop for a cluster. Purely additive.
+    """Obsolete: nearest pin from app/data/field_stops.json.
 
-    Separate from the 70-stop evaluation ground truth and from the published
-    passenger zones; it never affects recall, precision, F1 or any cluster
-    metric. Built offline from Google Places results — no runtime API call.
+    Superseded by CanonicalStopMatchOut and no longer attached to any
+    response. Kept only because app/analytics/field_stop_match.py (now
+    unwired) and its tests still reference it.
     """
     status:                str            # matched | needs_review | unmatched
     stop_id:               Optional[str]   = None
@@ -24,6 +24,28 @@ class FieldStopMatchOut(BaseModel):
     alternative_stop_name: Optional[str]   = None
     contested:             bool            = False
     reason:                str             = ""
+
+
+class CanonicalStopMatchOut(BaseModel):
+    """How a detected hotspot is labelled against the verified canonical stops.
+
+    Purely additive (app/analytics/canonical_stop_match.py): it never changes
+    the cluster's id, centroid or any demand metric. Separate from the 70-stop
+    evaluation ground truth and from the published passenger zones.
+    """
+    band:                      str            # NAMED | NEAR | UNNAMED
+    display_name:              str
+    canonical_stop_id:         Optional[str]   = None
+    canonical_name:            Optional[str]   = None
+    distance_m:                Optional[float] = None
+    nearest_canonical_stop_id: Optional[str]   = None
+    alternative_stop_name:     Optional[str]   = None
+    contested:                 bool            = False
+    reason:                    str             = ""
+    # Shared physical identity across directions (the canonical stop id),
+    # set only for NAMED. Opposite-direction hotspots with the same id are
+    # the same place; their analytics stay separate.
+    physical_location_id:      Optional[str]   = None
 
 
 class StopClusterOut(BaseModel):
@@ -41,10 +63,9 @@ class StopClusterOut(BaseModel):
     cluster_type:    str   = "TRUE_STOP"
     # TRUE_STOP | CREEPING_QUEUE | MOVING
 
-    # Optional nearest-field-stop label. Defaults to None, so every existing
-    # consumer and every existing response stays byte-identical when it is
-    # not supplied.
-    field_stop_match: Optional[FieldStopMatchOut] = None
+    # Optional hotspot label from the verified canonical stops. Defaults to
+    # None; when set it never changes any field above.
+    canonical_stop_match: Optional[CanonicalStopMatchOut] = None
 
 
 class DBSCANResult(BaseModel):

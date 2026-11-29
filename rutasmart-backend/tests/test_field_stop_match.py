@@ -294,7 +294,10 @@ def test_field_stop_module_makes_no_network_call():
         assert forbidden not in source, forbidden
 
 
-def test_stop_cluster_out_defaults_field_stop_match_to_none():
+# The response label moved from this module to canonical_stop_match
+# (verified canonical registry). These two tests keep their intent against
+# the field that replaced `field_stop_match` on StopClusterOut.
+def test_stop_cluster_out_defaults_hotspot_label_to_none():
     """An existing response that supplies no label must be unchanged."""
     from app.analytics.schemas import StopClusterOut
     c = StopClusterOut(
@@ -302,12 +305,13 @@ def test_stop_cluster_out_defaults_field_stop_match_to_none():
         avg_occupancy=12.0, max_occupancy=20, demand_tier="Normal",
         peak_period="Midday", load_factor_pct=46.2, noise_ratio_pct=1.0,
     )
-    assert c.field_stop_match is None
-    assert "field_stop_match" in c.model_dump()
+    assert c.canonical_stop_match is None
+    assert "canonical_stop_match" in c.model_dump()
+    assert "field_stop_match" not in c.model_dump()
 
 
 def test_attaching_a_label_leaves_every_original_cluster_field_unchanged():
-    from app.analytics.schemas import StopClusterOut, FieldStopMatchOut
+    from app.analytics.schemas import StopClusterOut, CanonicalStopMatchOut
     base = dict(
         cluster_id=3, centroid_lat=14.70, centroid_lon=120.97, point_count=42,
         avg_occupancy=18.5, max_occupancy=33, demand_tier="High",
@@ -316,11 +320,11 @@ def test_attaching_a_label_leaves_every_original_cluster_field_unchanged():
     )
     before = StopClusterOut(**base).model_dump()
     after = StopClusterOut(**base)
-    after.field_stop_match = FieldStopMatchOut(status="matched", stop_name="X",
-                                               distance_m=42.0)
+    after.canonical_stop_match = CanonicalStopMatchOut(
+        band="NAMED", display_name="X", canonical_name="X", distance_m=42.0)
     after_dump = after.model_dump()
     for k, v in before.items():
-        if k == "field_stop_match":
+        if k == "canonical_stop_match":
             continue
         assert after_dump[k] == v, k
 
