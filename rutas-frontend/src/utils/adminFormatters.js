@@ -48,31 +48,52 @@ export const phtTimeStr = (utcStr) => {
  * The backend (app/analytics/canonical_stop_match.py) decides every hotspot
  * name and attaches it as `canonical_stop_match`. This only formats it; it
  * never matches or measures anything itself, so there is one matching
- * implementation, not two.
+ * implementation, not two. Demand Hotspots, the Single Trip map, the By Day
+ * map and the Analytics Engine tables all call this one function.
  *
- * Three bands, and the wording says exactly which one it is:
- *   NAMED     within 75 m of a verified stop      "Mercury Drug Store (Malanday)"
- *   NEAR      75–150 m, or two stops equally close "Near Mercury Drug Store (Malanday)"
- *   UNNAMED   no verified stop within 150 m        "Unnamed demand hotspot"
+ * Every hotspot gets a visible, non-empty label, and the wording says exactly
+ * where it came from:
+ *   NAMED            within 75 m of a verified stop      "Mercury Drug Store (Malanday)"
+ *   NEAR             75–150 m, tied or contested         "Near Mercury Drug Store (Malanday)"
+ *   UNNAMED · ROAD   no verified stop, but unmistakably   "Along MacArthur Highway"
+ *                    on one named road of the route
+ *   UNNAMED · GENERIC otherwise, from the centroid only   "Demand hotspot at 14.6196, 120.9820"
  *
- * An unnamed hotspot is still a valid detected hotspot; it simply has no
- * verified stop to borrow a name from, and none is invented. A missing or
- * unrecognised payload (e.g. an older backend) renders as UNNAMED rather
- * than showing a stale name.
+ * ROAD and GENERIC are never presented as a verified stop. A missing,
+ * malformed or obsolete payload (an older backend, a stale field_stop_match)
+ * falls back to the GENERIC label computed from the cluster's own centroid,
+ * never to a stale or borrowed name.
  */
 export const HOTSPOT_BAND = { NAMED: "NAMED", NEAR: "NEAR", UNNAMED: "UNNAMED" };
-export const UNNAMED_HOTSPOT_LABEL = "Unnamed demand hotspot";
+export const HOTSPOT_SOURCE = {
+  STOP: "VERIFIED_STOP", NEAR: "NEAR_VERIFIED_STOP", ROAD: "ROAD", GENERIC: "GENERIC",
+};
+export const GENERIC_HOTSPOT_PREFIX = "Demand hotspot";
 
-export function hotspotLabel(match) {
+/** Same text as the backend's generic_label(): stable, from the centroid alone. */
+export function genericHotspotLabel(cluster) {
+  const lat = Number(cluster?.centroid_lat), lon = Number(cluster?.centroid_lon);
+  if (Number.isFinite(lat) && Number.isFinite(lon) && cluster?.centroid_lat != null && cluster?.centroid_lon != null) {
+    return `${GENERIC_HOTSPOT_PREFIX} at ${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+  }
+  return cluster?.cluster_id != null ? `${GENERIC_HOTSPOT_PREFIX} ${cluster.cluster_id}` : GENERIC_HOTSPOT_PREFIX;
+}
+
+const NO_STOP = "No verified stop within 150 m";
+
+export function hotspotLabel(match, cluster) {
   const band = match?.band;
   const name = typeof match?.canonical_name === "string" ? match.canonical_name.trim() : "";
+  const shown = typeof match?.display_name === "string" ? match.display_name.trim() : "";
   const d = match?.distance_m;
   const metres = Number.isFinite(d) ? Math.round(d) : null;
+  const base = { alternative: null, contested: false, physicalLocationId: null };
 
   if ((band === HOTSPOT_BAND.NAMED || band === HOTSPOT_BAND.NEAR) && name && metres != null) {
     const named = band === HOTSPOT_BAND.NAMED;
     return {
       band,
+      source: named ? HOTSPOT_SOURCE.STOP : HOTSPOT_SOURCE.NEAR,
       text: named ? name : `Near ${name}`,
       detail: `${metres} m from verified stop`,
       alternative: match.alternative_stop_name || null,
@@ -83,14 +104,25 @@ export function hotspotLabel(match) {
       physicalLocationId: named ? (match.physical_location_id || null) : null,
     };
   }
-  return { band: HOTSPOT_BAND.UNNAMED, text: UNNAMED_HOTSPOT_LABEL, detail: null,
-           alternative: null, contested: false, tone: "unnamed", physicalLocationId: null };
+  if (band === HOTSPOT_BAND.UNNAMED && match?.label_source === HOTSPOT_SOURCE.ROAD && shown
+      && typeof match.road_name === "string" && match.road_name.trim()) {
+    return { ...base, band, source: HOTSPOT_SOURCE.ROAD, text: shown, tone: "road",
+             detail: `${NO_STOP}; on the route along ${match.road_name.trim()} (OpenStreetMap road name)` };
+  }
+  if (band === HOTSPOT_BAND.UNNAMED && match?.label_source === HOTSPOT_SOURCE.GENERIC
+      && shown.startsWith(GENERIC_HOTSPOT_PREFIX)) {
+    return { ...base, band, source: HOTSPOT_SOURCE.GENERIC, text: shown, tone: "unnamed", detail: NO_STOP };
+  }
+  return { ...base, band: HOTSPOT_BAND.UNNAMED, source: HOTSPOT_SOURCE.GENERIC,
+           text: genericHotspotLabel(cluster), tone: "unnamed",
+           detail: match ? NO_STOP : "Not matched against the verified stops" };
 }
 
-/* Colour for the three bands. Deliberately NOT the demand-tier palette:
+/* Colour for each label tone. Deliberately NOT the demand-tier palette:
  * these say how a hotspot is named, not how busy it is. */
 export const HOTSPOT_LABEL_TONE = {
   named:   "var(--rs-text)",
   near:    "var(--rs-text-2)",
+  road:    "var(--rs-text-2)",
   unnamed: "var(--rs-text-3)",
 };

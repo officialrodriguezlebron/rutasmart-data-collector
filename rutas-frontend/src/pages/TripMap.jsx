@@ -10,7 +10,14 @@
  *  - Actual recorded trip path as orange dashed polyline
  *  - START / END pin markers with permanent labels
  *  - Corridor reference route + corridor bounding-box overlay
- *  - 70 field-verified ground-truth stops (toggleable via Legend panel)
+ *  - Verified canonical stops of the trip's direction, from the same registry
+ *    the hotspot matcher uses (toggleable via Legend panel)
+ *  - Every cluster named by hotspotLabel(), the one formatter shared with
+ *    Demand Hotspots and the Analytics Engine (backend decides the name)
+ *  - Actual recorded GPS positions and DBSCAN centroids: nothing is snapped
+ *    to the corridor or moved to a stop
+ *  - Whole-day mode (tripIds + merged clusters): one path per trip, one
+ *    direction, the clusters of the merged By Day run
  *  - Quality filter (All / Good+Acc only) + demand tier filter
  *  - Trip metadata header — total distance, max occupancy, avg load factor
  *  - Auto-fit on load + "Fit to Data" button
@@ -27,7 +34,9 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../config/basemap";
 import "leaflet.heat";  // eager import — guarantees L.heatLayer exists before first render
-import { getRawLogs, runAllAnalytics } from "../services/api";
+import { getCanonicalStops, getRawLogs, runAllAnalytics } from "../services/api";
+import { hotspotLabel } from "../utils/adminFormatters";
+import { DIRECTION_OPTIONS, RM, directionForTrip, stopsForDirection, tracksByTrip } from "../utils/tripMapData";
 import { filterLogsByQuality } from "../utils/logQuality";
 import { createLatestGate, isAbortError } from "../utils/latestRequest";
 import "./TripMap.css";
@@ -64,102 +73,16 @@ const QUALITY_COLORS = {
   POOR:       "#c62828",
 };
 
-// ── 70 Field-Verified Ground Truth Stops ──────────────────────────────────
-const GROUND_TRUTH = [
-  [14.7187, 120.957, "MacArthur Hwy / Woodlands Drive, Valenzuela"],
-  [14.7183, 120.957, "MacArthur / Del Pilar, Malanday"],
-  [14.718,  120.957, "Malanday Terminal"],
-  [14.7173, 120.957, "Mercury Drug, Malanday"],
-  [14.7155, 120.958, "Marisyl School"],
-  [14.7122, 120.959, "MacArthur Hwy, Dalandanan"],
-  [14.7093, 120.96,  "MacArthur / Santiago Road"],
-  [14.7085, 120.96,  "Ign Pharmacy"],
-  [14.7041, 120.961, "Dalandanan Fire Sub-Station"],
-  [14.7036, 120.962, "Dalandanan Health Centre"],
-  [14.7022, 120.962, "Santos Encarnacion Elem"],
-  [14.7013, 120.962, "Iglesia ni Cristo"],
-  [14.6988, 120.963, "Galdrine Industrial Corp"],
-  [14.697,  120.964, "MacArthur / San Miguel"],
-  [14.6956, 120.964, "Parish Church San Isidro"],
-  [14.6929, 120.964, "Jollibee Malinta"],
-  [14.6925, 120.965, "Malinta Elementary School"],
-  [14.6928, 120.966, "MacArthur / Maysan Road"],
-  [14.6928, 120.969, "Flying V Gas"],
-  [14.6922, 120.971, "South Supermarket"],
-  [14.6911, 120.973, "Bureau of Telecom Training Institute"],
-  [14.6899, 120.974, "Karuhatan Public Market"],
-  [14.6886, 120.975, "Macro LPG"],
-  [14.6877, 120.975, "MacArthur / San Francisco"],
-  [14.6862, 120.976, "SM Center Valenzuela"],
-  [14.6852, 120.977, "MacArthur / Cayetano"],
-  [14.6837, 120.978, "Novo Dep. Store"],
-  [14.6815, 120.979, "Bread of Life"],
-  [14.6779, 120.98,  "OLFU / Fatima University"],
-  [14.6749, 120.981, "Bearsea Auto Supply"],
-  [14.6732, 120.982, "Calalang General Hospital"],
-  [14.67,   120.982, "CDC Manufacturing"],
-  [14.6677, 120.982, "MacArthur / Del Monte"],
-  [14.665,  120.984, "Malabon / Victoneta Ave"],
-  [14.663,  120.984, "Potrero Heights Elem School"],
-  [14.6617, 120.984, "MacArthur / Lanzones"],
-  [14.6601, 120.984, "Floresco North Mortuary"],
-  [14.6576, 120.984, "Bonifacio Market"],
-  [14.6571, 120.984, "Araneta Square Mall"],
-  [14.6564, 120.984, "Monumento"],
-  [14.6556, 120.984, "Ever Gotesco Grand Central"],
-  [14.6538, 120.984, "McDonalds Rizal Ave"],
-  [14.632,  120.981, "Rizal Ave / Jose Abad Santos"],
-  [14.6304, 120.98,  "Jose Abad Santos / Morong"],
-  [14.629,  120.979, "Jose Abad Santos / Corregidor"],
-  [14.6275, 120.979, "Jose Abad Santos Ave"],
-  [14.6257, 120.979, "Jose Abad Santos / T. Bugallon"],
-  [14.6256, 120.98,  "T. Bugallon Street"],
-  [14.6243, 120.981, "T. Bugallon / Cavite"],
-  [14.623,  120.982, "T. Mapua / New Antipolo"],
-  [14.6219, 120.982, "T. Mapua / Laguna"],
-  [14.6206, 120.982, "Tomas Mapua / Batangas"],
-  [14.6147, 120.985, "Felix Huertas Manila"],
-  [14.613,  120.984, "Quiricada / Felix Huertas"],
-  [14.6115, 120.984, "Felix Huertas 2"],
-  [14.6092, 120.984, "Felix Huertas 3"],
-  [14.6076, 120.984, "Sulu Manila"],
-  [14.6073, 120.986, "Quezon Blvd / P. Paredes"],
-  [14.6048, 120.985, "España Blvd / Quezon Blvd"],
-  [14.6031, 120.985, "Claro M. Recto Ave / Quezon Blvd"],
-  [14.6037, 120.983, "Recto LRT"],
-];
-
 // ── Corridor polyline ─────────────────────────────────────────────────────
 import { CORRIDOR, RETURN_CORRIDOR } from "../data/corridor";
 
-// Pick corridor from trip_id.
-// New format: "2026-05-28_JEEP-006_RECTO-MALANDAY_xxxx" → contains "RECTO-MALANDAY"
-// Old format: "ALANDAY_xxxx" → shorthand for Recto→Malanday (going to Malanday)
-// Everything else → forward corridor MALANDAY-RECTO
-function getCorridorForTrip(tripId) {
-  if (!tripId) return CORRIDOR;
-  if (tripId.includes("RECTO-MALANDAY")) return RETURN_CORRIDOR;  // new format
-  if (tripId.startsWith("ALANDAY"))      return RETURN_CORRIDOR;  // old format
-  return CORRIDOR;
-}
+const corridorFor = (direction) => (direction === RM ? RETURN_CORRIDOR : CORRIDOR);
 
-// snapToRoad accepts corridor so it works for both directions
-function snapToRoad(lat, lon, corridorRoute) {
-  let bLat = lat, bLon = lon, bDist = Infinity;
-  for (let i = 0; i < corridorRoute.length - 1; i++) {
-    const [ax, ay] = corridorRoute[i];
-    const [bx, by] = corridorRoute[i + 1];
-    const dx = bx - ax, dy = by - ay;
-    const t = (dx === 0 && dy === 0) ? 0
-      : Math.max(0, Math.min(1,
-          ((lat - ax) * dx + (lon - ay) * dy) / (dx * dx + dy * dy)));
-    const sLat = ax + t * dx, sLon = ay + t * dy;
-    const dLat = lat - sLat, dLon = lon - sLon;
-    const d = Math.sqrt(dLat * dLat + dLon * dLon);
-    if (d < bDist) { bDist = d; bLat = sLat; bLon = sLon; }
-  }
-  return { lat: bLat, lon: bLon };
-}
+// The map used to carry its own hard-coded list of 61 "ground truth" stops
+// (rounded to ~100 m, including records the coordinate audit excluded or
+// rejected) and snapped every GPS log and cluster centroid onto the corridor
+// line before drawing. Both are gone: stops come from the verified registry
+// (GET /analytics/canonical-stops) and positions are drawn as recorded.
 
 // ── Label decluttering ────────────────────────────────────────────────────
 // Every TRUE_STOP cluster used to get a permanent tooltip, so clusters that sit
@@ -301,13 +224,26 @@ function ClusterNumber({ cluster }) {
 // ══════════════════════════════════════════════════════════════════════════
 //  Main component
 // ══════════════════════════════════════════════════════════════════════════
-export default function TripMap({ tripId, onClose }) {
+export default function TripMap({
+  tripId, onClose,
+  // Optional. Direction when the caller knows it (else parsed from tripId).
+  direction: directionProp,
+  // Whole-day mode: the trips of one day and direction, with the clusters
+  // and overall load factor of their merged run (/analytics/merged/run-all).
+  tripIds, clusters: dayClusters, overallLF: dayOverallLF, title,
+}) {
+  const dayMode = Array.isArray(tripIds) && tripIds.length > 0;
+  const ids = useMemo(() => (dayMode ? tripIds : tripId ? [tripId] : []), [dayMode, tripIds, tripId]);
+  const idsKey = ids.join(",");
+  const direction = directionForTrip(dayMode ? undefined : tripId, directionProp);
+  const corridorPath = corridorFor(direction);
   // Every log of the trip (quality=all), fetched once per trip. The quality
   // filter is applied in the browser below.
-  const [allLogs,     setAllLogs]     = useState([]);
-  const [overallLF,   setOverallLF]   = useState(null);
+  const [logsByTrip,  setLogsByTrip]  = useState({});
+  const [tripLF,      setTripLF]      = useState(null);
   const [clusterErr,  setClusterErr]  = useState(null);
-  const [clusters,    setClusters]    = useState([]);
+  const [tripClusters, setTripClusters] = useState([]);
+  const [stops,       setStops]       = useState([]);
   const [loading,     setLoading]     = useState(true);
   const [error,       setError]       = useState(null);
 
@@ -315,7 +251,7 @@ export default function TripMap({ tripId, onClose }) {
   const [showHeat,    setShowHeat]    = useState(true);
   const [showDots,    setShowDots]    = useState(false);
   const [showCluster, setShowCluster] = useState(true);
-  const [showGT,      setShowGT]      = useState(false);
+  const [showStops,   setShowStops]   = useState(true);
   const [showRoute,   setShowRoute]   = useState(true);
   const [showTrace,   setShowTrace]   = useState(true);
   const [showBBox,    setShowBBox]    = useState(false);
@@ -339,40 +275,63 @@ export default function TripMap({ tripId, onClose }) {
   useEffect(() => () => gate.cancel(), [gate]);
 
   useEffect(() => {
-    if (!tripId) return;
+    if (!idsKey) return;
     const { signal, isCurrent } = gate.begin();
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLoading(true); setError(null); setClusterErr(null);
+    const list = idsKey.split(",");
 
-    const analyticsPromise = runAllAnalytics(tripId, 50, 5, { signal }).catch(e => {
-      if (isCurrent() && !isAbortError(e)) {
-        setClusterErr(
-          e.response?.data?.detail ||
-          "Cluster analysis failed — the trip may have too few logs."
-        );
-      }
-      return null;
-    });
+    // Single trip: its own run-all (clusters + names). Whole day: the merged
+    // run's clusters arrive as a prop, so only the GPS logs are fetched here.
+    const analyticsPromise = dayMode ? Promise.resolve(null)
+      : runAllAnalytics(list[0], 50, 5, { signal }).catch(e => {
+          if (isCurrent() && !isAbortError(e)) {
+            setClusterErr(
+              e.response?.data?.detail ||
+              "Cluster analysis failed — the trip may have too few logs."
+            );
+          }
+          return null;
+        });
+    const logsPromise = Promise.all(list.map(id =>
+      getRawLogs(id, "all", { signal }).then(r => [id, r.data || []])));
 
-    Promise.all([getRawLogs(tripId, "all", { signal }), analyticsPromise])
-      .then(([logsRes, analyticsRes]) => {
+    Promise.all([logsPromise, analyticsPromise])
+      .then(([pairs, analyticsRes]) => {
         if (!isCurrent()) return;
-        setAllLogs(logsRes.data || []);
-        setClusters(analyticsRes?.data?.dbscan?.clusters || []);
+        setLogsByTrip(Object.fromEntries(pairs));
+        setTripClusters(analyticsRes?.data?.dbscan?.clusters || []);
         // overallLF: the trip-level load factor the backend already computes —
         // mean of occupancy / official_capacity across every GPS log. Read
         // straight from the run-all payload; nothing is recomputed here.
-        setOverallLF(analyticsRes?.data?.load_factor?.overall?.avg_lf ?? null);
+        setTripLF(analyticsRes?.data?.load_factor?.overall?.avg_lf ?? null);
       })
       .catch(e => {
         if (isCurrent() && !isAbortError(e)) setError(e.response?.data?.detail || "Failed to load map data.");
       })
       .finally(() => { if (isCurrent()) setLoading(false); });
-  }, [tripId, gate]);
+  }, [idsKey, dayMode, gate]);
+
+  // Verified canonical stops for this direction. Optional context: a failure
+  // leaves the layer empty and never blocks the trip itself.
+  useEffect(() => {
+    let cancelled = false;
+    getCanonicalStops(direction)
+      .then(r => { if (!cancelled) setStops(stopsForDirection(r.data, direction)); })
+      .catch(() => { if (!cancelled) setStops([]); });
+    return () => { cancelled = true; };
+  }, [direction]);
+
+  const clusters = useMemo(() => (dayMode ? (dayClusters || []) : tripClusters),
+    [dayMode, dayClusters, tripClusters]);
+  const overallLF = dayMode ? (dayOverallLF ?? null) : tripLF;
+  const allLogs = useMemo(() => ids.flatMap(id => logsByTrip[id] || []), [ids, logsByTrip]);
 
   /** The logs for the selected quality: same set and order the endpoint
    *  returned for ?quality=good|poor (utils/logQuality.js). */
-  const logs = useMemo(() => filterLogsByQuality(allLogs, qualFilter), [allLogs, qualFilter]);
+  const tracks = useMemo(() => tracksByTrip(Object.fromEntries(
+    ids.map(id => [id, filterLogsByQuality(logsByTrip[id] || [], qualFilter)]))), [ids, logsByTrip, qualFilter]);
+  const logs = useMemo(() => tracks.flatMap(t => t.points), [tracks]);
 
   // ── Trip-level stats, from the logs on screen (as before) ──────────────
   const stats = useMemo(() => {
@@ -391,12 +350,16 @@ export default function TripMap({ tripId, onClose }) {
            l.lon < minLon || l.lon > maxLon
     ).length;
 
+    // Distance per trip: the last point of one trip is never joined to the
+    // first point of the next.
     let distM = 0;
-    for (let i = 1; i < raw.length; i++) {
-      distM += haversineMeters(
-        [raw[i - 1].lat, raw[i - 1].lon],
-        [raw[i].lat, raw[i].lon]
-      );
+    for (const t of tracks) {
+      for (let i = 1; i < t.points.length; i++) {
+        distM += haversineMeters(
+          [t.points[i - 1].lat, t.points[i - 1].lon],
+          [t.points[i].lat, t.points[i].lon]
+        );
+      }
     }
 
     // Two distinct quantities — see docs/load-factor-definitions.md.
@@ -422,13 +385,12 @@ export default function TripMap({ tripId, onClose }) {
       avgStopOcc,
       overallLF,
     };
-  }, [logs, clusters, overallLF, loading, error, allLogs.length]);
+  }, [logs, tracks, clusters, overallLF, loading, error, allLogs.length]);
 
   // ── Derived: filtered logs for rendering ───────────────────────────────
-  const filteredLogs = useMemo(() => logs.map(l => {
-    const s = snapToRoad(l.lat, l.lon, getCorridorForTrip(tripId));
-    return { ...l, lat: s.lat, lon: s.lon };
-  }), [logs]);
+  // The recorded positions, as recorded. Snapping them onto the corridor
+  // line hid real GPS behaviour (and moved every point by up to tens of m).
+  const filteredLogs = logs;
 
   // ── Derived: which cluster labels can be shown permanently ─────────────
   // Previously every TRUE_STOP cluster carried a permanent tooltip, so clusters
@@ -449,8 +411,8 @@ export default function TripMap({ tripId, onClose }) {
 
     // Reserve the START / END pin labels before anything else.
     const ends = [];
-    if (filteredLogs.length > 0) ends.push(filteredLogs[0]);
-    if (filteredLogs.length > 1) ends.push(filteredLogs[filteredLogs.length - 1]);
+    if (!dayMode && filteredLogs.length > 0) ends.push(filteredLogs[0]);
+    if (!dayMode && filteredLogs.length > 1) ends.push(filteredLogs[filteredLogs.length - 1]);
     for (const e of ends) {
       const p = projectPx(e.lat, e.lon, mapZoom);
       placed.push({
@@ -475,20 +437,19 @@ export default function TripMap({ tripId, onClose }) {
       if (!collides) { placed.push(box); keep.add(c.cluster_id); }
     }
     return keep;
-  }, [clusters, filteredLogs, mapZoom]);
+  }, [clusters, filteredLogs, mapZoom, dayMode]);
 
   // ── Derived: filtered clusters by demand tier ──────────────────────────
   const filteredClusters = useMemo(() => {
-    const base = tierFilter === "all"
+    // The DBSCAN centroid is the hotspot's coordinate: drawn exactly as
+    // returned, never snapped to the corridor or moved to a stop.
+    return tierFilter === "all"
       ? clusters
       : clusters.filter(c => c.demand_tier === tierFilter);
-    return base.map(c => {
-      const s = snapToRoad(c.centroid_lat, c.centroid_lon, getCorridorForTrip(tripId));
-      return { ...c, centroid_lat: s.lat, centroid_lon: s.lon };
-    });
   }, [clusters, tierFilter]);
 
-  if (!tripId) return null;
+  if (!idsKey) return null;
+  const dirText = DIRECTION_OPTIONS.find(o => o.value === direction)?.label || direction;
 
   return (
     <div className="tripmap-overlay">
@@ -497,17 +458,16 @@ export default function TripMap({ tripId, onClose }) {
         {/* ── Header ─────────────────────────────────────────────────── */}
         <div className="tripmap-header">
           <div>
-            <h2 className="tripmap-title">Trip Map · Inspection</h2>
+            <h2 className="tripmap-title">{dayMode ? (title || "Day Map") : "Trip Map · Inspection"}</h2>
             <p className="tripmap-subtitle">
-              {tripId}
+              {dayMode ? `${ids.length} trip${ids.length === 1 ? "" : "s"}` : tripId}
               <span style={{
                 marginLeft: 10, fontSize: 11, padding: "2px 8px", borderRadius: 99,
-                background: tripId?.includes("RECTO-MALANDAY")
-                  ? "rgba(255,214,10,.15)" : "rgba(66,165,245,.15)",
-                color: tripId?.includes("RECTO-MALANDAY") ? "#ffd60a" : "#42a5f5",
+                background: direction === RM ? "rgba(255,214,10,.15)" : "rgba(66,165,245,.15)",
+                color: direction === RM ? "#ffd60a" : "#42a5f5",
                 fontWeight: 700, verticalAlign: "middle",
               }}>
-                {(tripId?.includes("RECTO-MALANDAY") || tripId?.startsWith("ALANDAY")) ? "Return corridor" : "Forward corridor"}
+                {dirText}
               </span>
             </p>
           </div>
@@ -653,7 +613,7 @@ export default function TripMap({ tripId, onClose }) {
 
               <FitToData
                 logs={filteredLogs}
-                corridorRoute={showRoute ? getCorridorForTrip(tripId) : null}
+                corridorRoute={showRoute ? corridorPath : null}
                 fitTrigger={fitTrigger}
               />
 
@@ -674,7 +634,7 @@ export default function TripMap({ tripId, onClose }) {
               {/* Corridor route — two-layer line for dark tile */}
               {showRoute && (<>
                 <Polyline
-                  positions={getCorridorForTrip(tripId)}
+                  positions={corridorPath}
                   pathOptions={{
                     color: "#0d47a1",
                     weight: 12,
@@ -682,7 +642,7 @@ export default function TripMap({ tripId, onClose }) {
                   }}
                 />
                 <Polyline
-                  positions={getCorridorForTrip(tripId)}
+                  positions={corridorPath}
                   pathOptions={{
                     color: "#42a5f5",
                     weight: 4,
@@ -692,17 +652,19 @@ export default function TripMap({ tripId, onClose }) {
               </>)}
 
               {/* Trip path — dashed orange line */}
-              {showTrace && filteredLogs.length > 1 && (
+              {/* One path per trip: separate trips are never joined. */}
+              {showTrace && tracks.map(t => t.points.length > 1 && (
                 <Polyline
-                  positions={filteredLogs.map(l => [l.lat, l.lon])}
+                  key={`trace-${t.tripId}`}
+                  positions={t.points.map(l => [l.lat, l.lon])}
                   pathOptions={{
                     color: "#ff6f00",
-                    weight: 3,
-                    opacity: 0.90,
+                    weight: dayMode ? 2 : 3,
+                    opacity: dayMode ? 0.65 : 0.90,
                     dashArray: "6,8",
                   }}
                 />
-              )}
+              ))}
 
               {/* Heatmap */}
               {showHeat && (
@@ -746,6 +708,7 @@ export default function TripMap({ tripId, onClose }) {
                 const radius = Math.max(14, Math.min(48, c.point_count * 2.5));
                 const lf     = typeof c.load_factor_pct === "number"
                   ? c.load_factor_pct.toFixed(0) + "%" : "N/A";
+                const hl     = hotspotLabel(c.canonical_stop_match, c);
                 return (
                   <div key={c.cluster_id}>
                     {/* Outer glow ring — demand tier color */}
@@ -775,7 +738,10 @@ export default function TripMap({ tripId, onClose }) {
                         direction="top"
                         offset={[0, -radius]}
                       >
-                        <strong>C-{c.cluster_id} · {c.cluster_type.replace("_", " ")}</strong><br />
+                        <strong>{hl.text}</strong><br />
+                        <span style={{ fontSize: 11, color: "#666" }}>
+                          C-{c.cluster_id} · {(c.cluster_type || "TRUE_STOP").replace("_", " ")} · {hl.detail}
+                        </span><br />
                         <span style={{ color: tierColor, fontWeight: 700 }}>{c.demand_tier}</span>
                          · {c.point_count} pts · LF {lf}<br />
                         <span style={{ fontSize: 11, color: "#666" }}>
@@ -789,12 +755,14 @@ export default function TripMap({ tripId, onClose }) {
                 );
               })}
 
-              {/* Ground truth stops */}
-              {showGT && GROUND_TRUTH.map(([lat, lon, name], i) => (
+              {/* Verified canonical stops of this direction (registry). One
+                  marker per physical stop; reference only — they never move
+                  or rename a cluster. */}
+              {showStops && stops.map(st => (
                 <CircleMarker
-                  key={`gt-${i}`}
-                  center={[lat, lon]}
-                  radius={6}
+                  key={`stop-${st.canonical_stop_id}`}
+                  center={[st.latitude, st.longitude]}
+                  radius={5}
                   pathOptions={{
                     color: "#4a148c",
                     fillColor: "#9c27b0",
@@ -803,13 +771,14 @@ export default function TripMap({ tripId, onClose }) {
                   }}
                 >
                   <Tooltip direction="top">
-                    <strong>GT-{i + 1}</strong> {name}
+                    <strong>{st.canonical_name}</strong><br />
+                    <span style={{ fontSize: 11, color: "#666" }}>Verified stop · {st.canonical_stop_id}</span>
                   </Tooltip>
                 </CircleMarker>
               ))}
 
               {/* Start marker */}
-              {filteredLogs.length > 0 && (
+              {!dayMode && filteredLogs.length > 0 && (
                 <CircleMarker
                   center={[filteredLogs[0].lat, filteredLogs[0].lon]}
                   radius={11}
@@ -827,7 +796,7 @@ export default function TripMap({ tripId, onClose }) {
               )}
 
               {/* End marker */}
-              {filteredLogs.length > 1 && (
+              {!dayMode && filteredLogs.length > 1 && (
                 <CircleMarker
                   center={[filteredLogs[filteredLogs.length - 1].lat, filteredLogs[filteredLogs.length - 1].lon]}
                   radius={11}
@@ -909,10 +878,10 @@ export default function TripMap({ tripId, onClose }) {
                 </div>
                 <div className="tlp-row">
                   <span className="tlp-dot" style={{ background: "#9c27b0" }} />
-                  <button className="tlp-mini-toggle" onClick={() => setShowGT(v => !v)}>
-                    GT Stops{" "}
-                    <span style={{ color: showGT ? "#30d158" : "#888", fontWeight: 700 }}>
-                      {showGT ? "ON" : "OFF"}
+                  <button className="tlp-mini-toggle" onClick={() => setShowStops(v => !v)}>
+                    Verified stops ({stops.length}){" "}
+                    <span style={{ color: showStops ? "#30d158" : "#888", fontWeight: 700 }}>
+                      {showStops ? "ON" : "OFF"}
                     </span>
                   </button>
                 </div>
@@ -922,7 +891,7 @@ export default function TripMap({ tripId, onClose }) {
                 </div>
                 <div className="tlp-row">
                   <span style={{ width: 20, height: 0, borderTop: "2px dashed #ff6f00", display: "inline-block", verticalAlign: "middle", flexShrink: 0 }} />
-                  <span style={{ marginLeft: 2 }}>Trip Path</span>
+                  <span style={{ marginLeft: 2 }}>{dayMode ? "Trip paths" : "Trip Path"}</span>
                 </div>
                 <div className="tlp-row">
                   <span style={{ width: 20, height: 7, borderRadius: 3, background: "linear-gradient(to right,#1a237e,#1976d2,#00acc1,#ffd54f,#fb8c00,#c62828)", display: "inline-block", flexShrink: 0 }} />

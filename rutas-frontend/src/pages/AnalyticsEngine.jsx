@@ -13,6 +13,7 @@ import {
 import { fetchMergedCorridor } from "../components/admin";
 import { createLatestGate, isAbortError } from "../utils/latestRequest";
 import { hotspotLabel } from "../utils/adminFormatters";
+import { DIRECTION_OPTIONS, MR, tripsForAggregate } from "../utils/tripMapData";
 import TripMap from "./TripMap";
 import "./AnalyticsEngine.css";
 
@@ -489,6 +490,10 @@ export default function AnalyticsEngine() {
   const [aggData,     setAggData]     = useState(null);
   const [aggLoading,  setAggLoading]  = useState(false);
   const [aggError,    setAggError]    = useState(null);
+  // Aggregates are per direction: merging Malanday → Recto and Recto →
+  // Malanday GPS into one clustering run would mix both sides of the corridor.
+  const [aggDirection, setAggDirection] = useState(MR);
+  const [showDayMap,  setShowDayMap]  = useState(false);
 
   // ── Trip list — fetched once so admin can pick from a dropdown ───────────
   const [tripList,     setTripList]     = useState([]);
@@ -658,31 +663,12 @@ export default function AnalyticsEngine() {
 
     try {
 
-      // Step 1 — collect trip IDs for this mode
-      let tripIds = [];
-      if (mode === "all") {
-        tripIds = tripList.filter(t => t.status === "COMPLETED").map(t => t.trip_id);
-      } else {
-        // By Day — filter tripList by PHT date.
-        // start_time from backend is "2026-05-19 05:07:00" (space, no Z) stored as UTC.
-        tripIds = tripList.filter(t => {
-          if (t.status !== "COMPLETED") return false;
-          const raw = t.start_time;
-          if (!raw || raw === "None" || raw === "null") return false;
-          // Normalise: "2026-05-19 05:07:00" → "2026-05-19T05:07:00Z"
-          const utcStr = raw.replace(" ", "T").replace(/(\.\d+)?$/, "Z");
-          const d = new Date(utcStr);
-          if (isNaN(d.getTime())) {
-            console.warn("[RutaSmart] Could not parse trip start_time:", raw);
-            return false;
-          }
-          const phtDate = new Date(d.getTime() + 8 * 3600000).toISOString().slice(0, 10);
-          return phtDate === selectedDay;
-        }).map(t => t.trip_id);
-      }
+      // Step 1 — collect trip IDs for this mode: COMPLETED, ONE direction,
+      // and for By Day the selected PHT date (utils/tripMapData.js).
+      const tripIds = tripsForAggregate(tripList, { mode, day: selectedDay, direction: aggDirection });
 
       if (tripIds.length === 0) {
-        setAggData({ empty: true, mode, date: selectedDay });
+        setAggData({ empty: true, mode, date: selectedDay, direction: aggDirection });
         return;
       }
 
@@ -703,6 +689,7 @@ export default function AnalyticsEngine() {
         source_trips: json.source_trips,
         total_logs:   json.total_logs,
         label:        json.trip_id,
+        direction:    aggDirection,
         empty:        false,
       });
 
@@ -711,7 +698,7 @@ export default function AnalyticsEngine() {
     } finally {
       if (isCurrent()) setAggLoading(false);
     }
-  }, [mode, selectedDay, tripList, epsM, minPts, resultGate]);
+  }, [mode, selectedDay, aggDirection, tripList, epsM, minPts, resultGate]);
 
   const db  = data?.dbscan;
   const lf  = data?.load_factor;
@@ -766,7 +753,7 @@ export default function AnalyticsEngine() {
                 <button
                   key={key}
                   className={`ae-mode-tab ${mode === key ? "active" : ""}`}
-                  onClick={() => { setMode(key); setAggData(null); setAggError(null); setData(null); setError(null); }}
+                  onClick={() => { setMode(key); setAggData(null); setAggError(null); setData(null); setError(null); setShowDayMap(false); }}
                 >
                   <span className="ae-mode-tab-icon">{icon}</span>
                   <span>{label}</span>
@@ -866,11 +853,21 @@ export default function AnalyticsEngine() {
                   type="date"
                   className="ae-input"
                   value={selectedDay}
-                  onChange={e => { setSelectedDay(e.target.value); setAggData(null); }}
+                  onChange={e => { setSelectedDay(e.target.value); setAggData(null); setShowDayMap(false); }}
                 />
               </div>
+              <div className="ae-field">
+                <label className="ae-label">Direction</label>
+                <select
+                  className="ae-select"
+                  value={aggDirection}
+                  onChange={e => { setAggDirection(e.target.value); setAggData(null); setData(null); setShowDayMap(false); }}
+                >
+                  {DIRECTION_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
+              </div>
               <div className="ae-day-hint">
-                Aggregates all completed trips that started on this date — runs the same DBSCAN, Load Factor, Demand, and Time algorithms on the combined dataset.
+                Aggregates all completed trips in the selected direction that started on this date — runs the same DBSCAN, Load Factor, Demand, and Time algorithms on the combined dataset.
               </div>
               <button className="ae-run-btn ae-btn-primary" onClick={runAggregate} disabled={aggLoading}>
                 {aggLoading
@@ -878,6 +875,12 @@ export default function AnalyticsEngine() {
                   : `▶  Analyse ${selectedDay}`
                 }
               </button>
+              {aggData && !aggData.empty && data?.dbscan && (
+                <button className="ae-run-btn ae-btn-secondary ae-btn-heatmap" style={{ marginTop: 8 }}
+                  onClick={() => setShowDayMap(true)}>
+                  🗺 {mode === "day" ? "Day map" : "Map"}
+                </button>
+              )}
               {aggData && !aggData.empty && (
                 <button className="ae-run-btn" style={{ background: "#6200ea", marginTop: 8 }}
                   onClick={runComparison} disabled={comparing}>
@@ -892,7 +895,17 @@ export default function AnalyticsEngine() {
             <div className="ae-card">
               <p className="ae-card-title">All Trips</p>
               <div className="ae-day-hint">
-                Aggregates every completed trip in the database into a single summary.
+                Aggregates every completed trip in the selected direction into a single summary.
+              </div>
+              <div className="ae-field">
+                <label className="ae-label">Direction</label>
+                <select
+                  className="ae-select"
+                  value={aggDirection}
+                  onChange={e => { setAggDirection(e.target.value); setAggData(null); setData(null); setShowDayMap(false); }}
+                >
+                  {DIRECTION_OPTIONS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                </select>
               </div>
               <div className="ae-all-trips-count">
                 {tripList.length > 0 && (
@@ -905,6 +918,12 @@ export default function AnalyticsEngine() {
                   : "▶  Run Aggregate Analysis"
                 }
               </button>
+              {aggData && !aggData.empty && data?.dbscan && (
+                <button className="ae-run-btn ae-btn-secondary ae-btn-heatmap" style={{ marginTop: 8 }}
+                  onClick={() => setShowDayMap(true)}>
+                  🗺 {mode === "day" ? "Day map" : "Map"}
+                </button>
+              )}
               {aggData && !aggData.empty && (
                 <button className="ae-run-btn" style={{ background: "#6200ea", marginTop: 8 }}
                   onClick={runComparison} disabled={comparing}>
@@ -913,7 +932,7 @@ export default function AnalyticsEngine() {
               )}
               {aggData && (
                 <button className="ae-run-btn" style={{ background: "#546e7a", marginTop: 8 }}
-                  onClick={() => { setAggData(null); setAggError(null); setData(null); }}>
+                  onClick={() => { setAggData(null); setAggError(null); setData(null); setShowDayMap(false); }}>
                   ↺ Reset
                 </button>
               )}
@@ -1198,8 +1217,8 @@ export default function AnalyticsEngine() {
                                     color:"var(--color-text-tertiary)",
                                     overflow:"hidden", textOverflow:"ellipsis",
                                     whiteSpace:"nowrap",
-                                  }} title={hotspotLabel(c.canonical_stop_match).text}>
-                                    {hotspotLabel(c.canonical_stop_match).text}
+                                  }} title={hotspotLabel(c.canonical_stop_match, c).text}>
+                                    {hotspotLabel(c.canonical_stop_match, c).text}
                                   </div>
                                 </div>
                                 {/* Load factor */}
@@ -1251,7 +1270,7 @@ export default function AnalyticsEngine() {
                         <table className="ae-table">
                           <thead>
                             <tr>
-                              {["Cluster","Centroid","Points","Avg occ","Load factor","Demand","Peak period"].map(h => (
+                              {["Cluster","Location","Centroid","Points","Avg occ","Load factor","Demand","Peak period"].map(h => (
                                 <th key={h}>{h}</th>
                               ))}
                             </tr>
@@ -1262,6 +1281,7 @@ export default function AnalyticsEngine() {
                               return (
                                 <tr key={c.cluster_id}>
                                   <td><span className="ae-cluster-id">C-{String(c.cluster_id).padStart(3,"0")}</span></td>
+                                  <td title={hotspotLabel(c.canonical_stop_match, c).detail}>{hotspotLabel(c.canonical_stop_match, c).text}</td>
                                   <td><span className="ae-coord">{c.centroid_lat.toFixed(4)}, {c.centroid_lon.toFixed(4)}</span></td>
                                   <td>{c.point_count}</td>
                                   <td>{c.avg_occupancy.toFixed(1)}</td>
@@ -1434,7 +1454,21 @@ export default function AnalyticsEngine() {
       {showMap && tripId.trim() && (
         <TripMap
           tripId={tripId.trim()}
+          direction={tripList.find(t => t.trip_id === tripId.trim())?.direction}
           onClose={() => setShowMap(false)}
+        />
+      )}
+
+      {/* By Day / All Trips map: the merged run's own clusters (already named
+          by the backend) over the GPS of exactly the trips it merged. */}
+      {showDayMap && aggData && !aggData.empty && data?.dbscan && (
+        <TripMap
+          tripIds={aggData.source_trips}
+          direction={aggData.direction}
+          clusters={data.dbscan.clusters}
+          overallLF={data.load_factor?.overall?.avg_lf ?? null}
+          title={aggData.mode === "day" ? `Day Map · ${aggData.date}` : "All Trips Map"}
+          onClose={() => setShowDayMap(false)}
         />
       )}
 

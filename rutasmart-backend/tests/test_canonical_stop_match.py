@@ -15,8 +15,9 @@ import pytest
 
 from app.analytics import canonical_stop_match as csm
 from app.analytics.canonical_stop_match import (
-    BAND_NAMED, BAND_NEAR, BAND_UNNAMED, UNNAMED_LABEL, CanonicalStop,
-    candidates, haversine_m, name_hotspot, name_hotspots, valid_coordinate,
+    BAND_NAMED, BAND_NEAR, BAND_UNNAMED, CanonicalStop,
+    SOURCE_GENERIC, SOURCE_NEAR, SOURCE_ROAD, SOURCE_STOP,
+    candidates, generic_label, haversine_m, name_hotspot, name_hotspots, valid_coordinate,
 )
 
 from app.analytics.corridor import EARTH_RADIUS_M as R
@@ -53,21 +54,23 @@ def test_exact_coordinate_is_named():
     (75.0, BAND_NAMED, "Stop A"),            # 0-75 m inclusive
     (75.5, BAND_NEAR, "Near Stop A"),        # just beyond 75 m
     (150.0, BAND_NEAR, "Near Stop A"),       # 150 m inclusive
-    (150.5, BAND_UNNAMED, UNNAMED_LABEL),    # just beyond 150 m
+    (150.5, BAND_UNNAMED, None),             # just beyond 150 m: fallback label
     (75.1, BAND_NEAR, "Near Stop A"),        # first reported step past 75 m
-    (150.1, BAND_UNNAMED, UNNAMED_LABEL),    # first reported step past 150 m
+    (150.1, BAND_UNNAMED, None),             # first reported step past 150 m
 ])
 def test_band_boundaries(metres, band, text):
     lat, lon = north(LAT, LON, metres)
     assert abs(haversine_m(lat, lon, LAT, LON) - metres) < 1e-6
     m = label(lat, lon, [stop("A")])
-    assert (m.band, m.display_name) == (band, text)
+    # off the route (no road), so an UNNAMED hotspot gets the stable centroid label
+    assert (m.band, m.display_name) == (band, text or generic_label(lat, lon))
     assert m.distance_m == round(metres, 1)
 
 
 def test_unnamed_still_reports_the_nearest_distance_but_no_name():
     m = label(*north(LAT, LON, 400), [stop("A")])
-    assert m.band == BAND_UNNAMED and m.display_name == "Unnamed demand hotspot"
+    assert m.band == BAND_UNNAMED and m.label_source == SOURCE_GENERIC
+    assert m.display_name == generic_label(*north(LAT, LON, 400)) != "Unnamed demand hotspot"
     assert m.canonical_stop_id is None and m.canonical_name is None
     assert m.nearest_canonical_stop_id == "A" and m.distance_m == 400.0
 
@@ -207,10 +210,15 @@ def test_naming_is_deterministic():
 # ── the shipped registry ─────────────────────────────────────────────────────
 
 def test_shipped_registry_counts():
+    """28 originally VERIFIED + 20 approved promotions (REVIEW -> VERIFIED)
+    + 2 approved coordinate corrections (REJECTED -> VERIFIED)."""
     statuses = [s.verification_status for s in csm.REGISTRY]
     assert len(statuses) == 90
+    # + Google verification: MAL-004 UNRESOLVED -> VERIFIED, CAL-008
+    # REVIEW -> VERIFIED, CAL-005 REVIEW -> REJECTED (alias of CAL-006).
+    # + evidence-derived intersections: QC-003, CAL-019, MNL-019 UNRESOLVED -> VERIFIED.
     assert {k: statuses.count(k) for k in set(statuses)} == {
-        "VERIFIED": 28, "REVIEW": 40, "REJECTED": 11, "UNRESOLVED": 11}
+        "VERIFIED": 55, "REVIEW": 18, "REJECTED": 10, "UNRESOLVED": 7}
 
 
 def test_only_verified_unexcluded_records_are_candidates():
@@ -225,8 +233,8 @@ def test_only_verified_unexcluded_records_are_candidates():
     assert all(reason.strip() for reason in excluded.values())
 
 
-# The 25 VERIFIED coordinates the independent audit confirmed
-# (docs/HOTSPOT_COORDINATE_AUDIT.md). Only these may name a hotspot.
+# The eligible set, pinned exactly (docs/HOTSPOT_COORDINATE_AUDIT.md).
+# 1. The 25 VERIFIED coordinates the first independent audit confirmed.
 CONFIRMED_25 = {
     "STOP-VAL-003", "STOP-VAL-005", "STOP-VAL-006", "STOP-VAL-007", "STOP-VAL-009",
     "STOP-VAL-015", "STOP-VAL-017", "STOP-VAL-020", "STOP-VAL-021", "STOP-VAL-022",
@@ -234,12 +242,176 @@ CONFIRMED_25 = {
     "STOP-CAL-001", "STOP-CAL-004", "STOP-CAL-021", "STOP-MNL-001", "STOP-MNL-002",
     "STOP-MNL-006", "STOP-MNL-013", "STOP-MNL-015", "STOP-MNL-017", "STOP-MNL-022",
 }
+# 2. The 20 approved promotions: Google pin and OpenStreetMap agree, on the
+#    route, in field order (full inventory audit).
+PROMOTED_20 = {
+    "STOP-VAL-018", "STOP-VAL-027", "STOP-CAL-011", "STOP-CAL-025", "STOP-MNL-004",
+    "STOP-MNL-005", "STOP-MNL-007", "STOP-MNL-012", "STOP-MNL-014", "STOP-MNL-016",
+    "STOP-VAL-016", "STOP-VAL-019", "STOP-VAL-023", "STOP-VAL-026", "STOP-VAL-028",
+    "STOP-MAL-001", "STOP-MAL-005", "STOP-CAL-003", "STOP-CAL-006", "STOP-MNL-021",
+}
+# 3. The 2 approved high-confidence coordinate corrections.
+CORRECTED = {"STOP-CAL-023": (14.636014, 120.982279),   # LRT R. Papa station
+             "STOP-CAL-012": (14.647365, 120.983715)}   # Rizal Ave Ext x 7th Avenue
+# 4. Google verification (cached Google Places evidence + OpenStreetMap).
+GOOGLE_VERIFIED = {"STOP-MAL-004": (14.665623, 120.984195),   # MacArthur x Victoneta
+                   "STOP-CAL-008": (14.654820, 120.984126)}   # SM City Grand Central
+# 5. Road-only field entries resolved to the OpenStreetMap crossing with the
+#    route road (on the route, inside the field-order window). Direction kept.
+EVIDENCE_DERIVED = {
+    "STOP-QC-003": ((14.624251, 120.982942), "Rizal Avenue / Cavite Street Intersection", "Cavite, Quezon City", (RM,)),
+    "STOP-CAL-019": ((14.641766, 120.983473), "Rizal Avenue Extension / 3rd Avenue Intersection",
+                     "3th Avenue West, Caloocan City", (MR, RM)),
+    "STOP-MNL-019": ((14.607613, 120.984414), "Fugoso Street / Sulu Street Intersection", "Sulu, City of Manila", (MR,)),
+}
+ELIGIBLE = CONFIRMED_25 | PROMOTED_20 | set(CORRECTED) | set(GOOGLE_VERIFIED) | set(EVIDENCE_DERIVED)
+
 AUDIT_EXCLUDED = {"STOP-MNL-020", "STOP-VAL-029", "STOP-MAL-002"}
+# Medium-confidence corrections, still deferred (Google's evidence conflicts).
+DEFERRED_CORRECTIONS = {"STOP-QC-002", "STOP-QC-005"}
+ALIASES = {"STOP-CAL-005": "STOP-CAL-006"}                    # Araneta Square = Araneta Square Mall
+# Shown incorrect by the audit, no approved replacement coordinate.
+INCORRECT_NO_REPLACEMENT = {"STOP-VAL-014", "STOP-CAL-010", "STOP-CAL-022", "STOP-VAL-024"}
+# REVIEW records that were explicitly NOT promoted (examples named in the approval).
+NOT_PROMOTED = {"STOP-VAL-002", "STOP-CAL-009"}          # E. Pantaleon, McDonald's
 
 
-def test_eligible_set_is_exactly_the_25_independently_confirmed_stops():
-    assert {s.canonical_stop_id for s in csm.REGISTRY if s.eligible} == CONFIRMED_25
-    assert {s.canonical_stop_id for s in csm.CANDIDATES} == CONFIRMED_25
+def test_eligible_set_is_exactly_the_approved_52():
+    assert len(ELIGIBLE) == 52
+    assert not (CONFIRMED_25 & PROMOTED_20) and not (ELIGIBLE & AUDIT_EXCLUDED)
+    assert {s.canonical_stop_id for s in csm.REGISTRY if s.eligible} == ELIGIBLE
+    assert {s.canonical_stop_id for s in csm.CANDIDATES} == ELIGIBLE
+
+
+def _row(sid):
+    import csv
+    return next(r for r in csv.DictReader(open(csm.REGISTRY_FILE, encoding="utf-8-sig", newline=""))
+                if r["canonical_stop_id"] == sid)
+
+
+@pytest.mark.parametrize("sid", sorted(PROMOTED_20))
+def test_promoted_stop_is_verified_by_map_evidence_and_eligible(sid):
+    r, s = _row(sid), next(s for s in csm.REGISTRY if s.canonical_stop_id == sid)
+    assert s.eligible and r["verification_status"] == "VERIFIED"
+    assert r["coordinate_source"] == "MANUALLY_VERIFIED"        # existing registry term
+    assert "PROMOTED 2026-11-29" in r["verification_notes"]
+    assert "not field verification" in r["verification_notes"]  # no field claim
+    # A hotspot on the stop, in a direction it serves, is named after it.
+    d = MR if s.direction in ("BOTH", MR) else RM
+    m = name_hotspot(s.latitude, s.longitude, d, csm.CANDIDATES)
+    assert (m.band, m.canonical_stop_id, m.physical_location_id) == (BAND_NAMED, sid, sid)
+
+
+@pytest.mark.parametrize("sid", sorted(CORRECTED))
+def test_corrected_stop_has_the_approved_coordinate_and_names(sid):
+    r, s = _row(sid), next(s for s in csm.REGISTRY if s.canonical_stop_id == sid)
+    assert (s.latitude, s.longitude) == CORRECTED[sid]
+    assert s.eligible and r["verification_status"] == "VERIFIED"
+    assert r["coordinate_source"] == "MANUALLY_VERIFIED"
+    assert "COORDINATE CORRECTED 2026-11-29" in r["verification_notes"]
+    assert "not field verification" in r["verification_notes"]
+    m = name_hotspot(s.latitude, s.longitude, MR, csm.CANDIDATES)
+    assert (m.band, m.canonical_stop_id, m.physical_location_id) == (BAND_NAMED, sid, sid)
+
+
+@pytest.mark.parametrize("sid", sorted(DEFERRED_CORRECTIONS))
+def test_deferred_medium_confidence_corrections_are_untouched_and_ineligible(sid):
+    r, s = _row(sid), next(s for s in csm.REGISTRY if s.canonical_stop_id == sid)
+    assert r["verification_status"] in ("REJECTED", "UNRESOLVED")
+    assert not r["latitude"] and not r["longitude"]            # proposal NOT applied
+    assert not s.eligible
+
+
+@pytest.mark.parametrize("sid", sorted(INCORRECT_NO_REPLACEMENT | NOT_PROMOTED))
+def test_unapproved_records_stay_ineligible(sid):
+    s = next(s for s in csm.REGISTRY if s.canonical_stop_id == sid)
+    assert s.verification_status != "VERIFIED" and not s.eligible
+    assert sid not in {c.canonical_stop_id for c in csm.CANDIDATES}
+
+
+def test_proposed_coordinates_never_name_a_hotspot():
+    """A hotspot sitting exactly on a still-deferred proposal is not named after it."""
+    for sid, (lat, lon) in {"STOP-QC-002": (14.626746, 120.983068),
+                            "STOP-QC-005": (14.626909, 120.978543)}.items():
+        for d in (MR, RM):
+            assert name_hotspot(lat, lon, d, csm.CANDIDATES).canonical_stop_id != sid
+
+
+@pytest.mark.parametrize("sid", sorted(GOOGLE_VERIFIED))
+def test_google_verified_stop_has_its_coordinate_and_evidence(sid):
+    r, s = _row(sid), next(s for s in csm.REGISTRY if s.canonical_stop_id == sid)
+    assert (s.latitude, s.longitude) == GOOGLE_VERIFIED[sid]
+    assert s.eligible and r["verification_status"] == "VERIFIED"
+    assert r["coordinate_source"] == "MANUALLY_VERIFIED"
+    notes = r["verification_notes"]
+    assert "GOOGLE-VERIFIED 2026-11-29" in notes and "not field verification" in notes
+    assert "ChIJ" in notes                                     # the Google place id is recorded
+    for d in (MR, RM):                                          # both serve BOTH directions
+        m = name_hotspot(s.latitude, s.longitude, d, csm.CANDIDATES)
+        assert (m.band, m.canonical_stop_id, m.physical_location_id) == (BAND_NAMED, sid, sid)
+
+
+@pytest.mark.parametrize("sid", sorted(EVIDENCE_DERIVED))
+def test_evidence_derived_intersection_has_its_coordinate_name_and_direction(sid):
+    (lat, lon), name, field_name, serves = EVIDENCE_DERIVED[sid]
+    r, s = _row(sid), next(s for s in csm.REGISTRY if s.canonical_stop_id == sid)
+    assert (s.latitude, s.longitude) == (lat, lon)
+    assert s.eligible and r["verification_status"] == "VERIFIED"
+    assert r["canonical_name"] == name and r["field_name"] == field_name   # field name kept
+    assert r["kind"] == "intersection"
+    assert (r["coordinate_source"], r["coordinate_confidence"]) == ("MANUALLY_VERIFIED", "MEDIUM")
+    notes = r["verification_notes"]
+    assert "EVIDENCE-DERIVED 2026-11-29" in notes and "not field verification" in notes
+    assert notes.startswith("no stop point can be derived")                 # earlier notes kept
+    for d in (MR, RM):
+        m = name_hotspot(lat, lon, d, csm.CANDIDATES)
+        if d in serves:
+            assert (m.band, m.canonical_stop_id, m.physical_location_id) == (BAND_NAMED, sid, sid)
+        else:                                                   # directional stop: other direction never
+            assert m.canonical_stop_id != sid
+
+
+@pytest.mark.parametrize("sid,coord", [("STOP-CAL-025", (14.631981, 120.980433))])
+def test_reviewed_coordinate_is_kept_unchanged(sid, coord):
+    """CAL-025 was reviewed against both OSM junction clusters and deliberately not moved."""
+    s = next(s for s in csm.REGISTRY if s.canonical_stop_id == sid)
+    assert (s.latitude, s.longitude) == coord and s.eligible
+    assert "EVIDENCE-DERIVED 2026-11-29: reviewed" in _row(sid)["verification_notes"]
+
+
+def test_asia_trust_bank_identity_finding_recorded_but_not_promoted():
+    r, s = _row("STOP-CAL-013"), next(s for s in csm.REGISTRY if s.canonical_stop_id == "STOP-CAL-013")
+    assert r["verification_status"] == "REVIEW" and not s.eligible and not r["latitude"]
+    assert r["canonical_name"] == "Asia Trust Bank"                         # not renamed on inference
+    assert "Asia United Bank" in r["verification_notes"]
+    # a hotspot on the candidate pin is never named after it
+    for d in (MR, RM):
+        assert name_hotspot(14.647737, 120.983533, d, csm.CANDIDATES).canonical_stop_id != "STOP-CAL-013"
+
+
+def test_grand_central_is_named_by_its_current_name_and_keeps_the_field_name():
+    r = _row("STOP-CAL-008")
+    assert r["canonical_name"] == "SM City Grand Central"
+    assert r["field_name"].startswith("Ever Gotesco Grand Central")
+    assert r["place_id"] == "ChIJFVTb9US1lzMRg1-iYFlUdiw"
+
+
+@pytest.mark.parametrize("alias,target", sorted(ALIASES.items()))
+def test_alias_is_not_a_separate_stop(alias, target):
+    r, s = _row(alias), next(s for s in csm.REGISTRY if s.canonical_stop_id == alias)
+    assert r["verification_status"] == "REJECTED" and not s.eligible
+    assert ("ALIAS" in r["verification_notes"]) and (target in r["verification_notes"])
+    t = next(s for s in csm.REGISTRY if s.canonical_stop_id == target)
+    assert t.eligible                                           # the identity lives on the target
+    m = name_hotspot(t.latitude, t.longitude, MR, csm.CANDIDATES)
+    assert m.canonical_stop_id == target
+
+
+def test_victoneta_no_longer_deferred_and_old_wrong_google_pin_unused():
+    s = next(s for s in csm.REGISTRY if s.canonical_stop_id == "STOP-MAL-004")
+    # the old selected Google result (place_id column) was ~900 m off the route
+    assert _row("STOP-MAL-004")["place_id"] == "ChIJhQTN3Z62lzMRVNBXSkWGuAc"
+    assert haversine_m(s.latitude, s.longitude, 14.665623, 120.984195) == 0.0
 
 
 def test_exactly_three_audit_exclusions_each_documented():
@@ -360,7 +532,9 @@ def test_centroid_is_never_moved_to_the_stop(real, direction):
             assert m["distance_m"] == d <= 150.0
             assert (m["band"] == BAND_NAMED) <= (d <= 75.0)
         else:
-            assert m["display_name"] == "Unnamed demand hotspot"
+            assert m["label_source"] in (SOURCE_ROAD, SOURCE_GENERIC) and m["display_name"].strip()
+            assert m["canonical_stop_id"] is None and m["physical_location_id"] is None
+        assert m["display_name"].strip() and m["display_name"] != "Unnamed demand hotspot"
 
 
 def test_naming_does_not_alter_stored_gps_observations(real):

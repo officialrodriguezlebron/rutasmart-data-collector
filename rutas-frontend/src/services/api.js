@@ -195,6 +195,9 @@ export const logGPSBatch = (logs) =>
   API.post("/log/batch", { logs }, { headers: deviceHeaders() });
 
 // ── Analytics ──────────────────────────────────────────────────────────────
+/** Verified canonical stops serving a direction (the matcher's own set). */
+export const getCanonicalStops = (direction, config = {}) =>
+  API.get(`/analytics/canonical-stops${direction ? `?direction=${encodeURIComponent(direction)}` : ""}`, config);
 export const runAllAnalytics  = (tripId, eps = 50, minPts = 5, config = {}) =>
   API.get(`/analytics/${encodeURIComponent(tripId)}/run-all?eps_m=${eps}&min_samples=${minPts}`, config);
 export const runSensitivity   = (tripId) =>

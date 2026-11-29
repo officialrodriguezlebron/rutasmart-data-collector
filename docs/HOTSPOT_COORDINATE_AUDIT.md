@@ -6,6 +6,19 @@
 
 **Purpose:** decide which canonical stop coordinates may name a Demand Hotspot. Only **verified** coordinates may, and this audit checks each of them independently.
 
+> **Status update (2026-11-29, later the same day).** Sections 1–8 record the first audit as it was made and are kept unchanged.
+>
+> A full audit of all 154 inventory entries followed (section 9). It led to approved changes:
+> - **20 promotions**
+> - **2 coordinate corrections**
+> - **3 deferred corrections**
+>
+> The eligible set is now **47** stops, no longer 25. The three exclusions stand.
+>
+> **Google verification (section 10):** STOP-MAL-004 and STOP-CAL-008 added, STOP-CAL-005 recorded as an alias. Eligible stops: **49**.
+>
+> **Evidence-derived corrections (section 11):** STOP-QC-003, STOP-CAL-019 and STOP-MNL-019 registered at their route crossings. Eligible stops: **52**.
+
 ## 1. Scope and result
 
 The registry is `tools/geocoder/canonical_stops.csv`: 90 physical stops. The app reads a byte-identical copy, `rutasmart-backend/app/data/canonical_stops.csv`.
@@ -173,3 +186,414 @@ Verifying those stops is what would give each pair a shared identity. No identit
 1. **STOP-MNL-020:** check the junction in the field, or by hand. If a correct coordinate is recorded as MANUALLY_VERIFIED, remove the exclusion entry.
 2. **STOP-VAL-029 and STOP-MAL-002:** confirm in the field. Once a stop is confirmed, remove its entry from `canonical_stop_exclusions.json`. No code change is needed.
 3. **The 40 REVIEW stops:** work through `manual_review_queue.csv`. Each one confirmed becomes eligible automatically once the registry row is VERIFIED.
+
+## 9. Full inventory audit and approved registry changes
+
+**Scope.** The audit covered all 154 source entries of the stop inventory: the 150 geocoder input lines plus 4 map-interface fragments.
+
+**Method.** All checks ran offline from the following evidence:
+- an OpenStreetMap snapshot of everything within 400 m of both route polylines;
+- the existing Google pins;
+- the field-note order;
+- the real-coordinates hotspot fixture run through the production endpoint.
+
+**Intersection rule.** An intersection counts as confirmed only where the two named roads actually meet in OpenStreetMap: a shared node, or carriageways within 15 m.
+
+**Chain stores.** Chain names (McDonald's, Jollibee, BDO and so on) were never confirmed from a distant branch.
+
+### 9.1 Completeness
+
+```text
+154 source entries
+=  80 unique physical locations
++  61 duplicates/aliases   (60 repeat entries + 1 alias: Araneta Square = Araneta Square Mall)
++   4 non-location artifacts ("© OpenStreetMap contributors", "Station", "Pick-up", "Drop-off": map-interface text, never geocoded)
++   9 unresolved          (road names with no single point)
+= 154
+```
+
+### 9.2 Approved promotions (20): REVIEW → VERIFIED
+
+**Evidence standard.** The same as the original verified set:
+- the Google pin and an independent OpenStreetMap feature or crossing agree;
+- the place lies on its route;
+- it is consistent with the field-note order.
+
+**Coordinate.** Each record keeps the audited Google pin.
+
+**Recorded as.** `coordinate_source = MANUALLY_VERIFIED`, the registry's term for a hand-confirmed pin.
+- **Confidence:** `HIGH` where the pin and OpenStreetMap agree within 30 m, `MEDIUM` otherwise.
+- **Notes:** each row's notes state that this is map verification, not field verification.
+
+| Stop | Name | Direction | Pin ↔ OSM | From route | OSM evidence |
+|---|---|---|---:|---:|---|
+| STOP-VAL-018 | MacArthur Highway / Maysan Road Intersection | BOTH | 7 m | 1 m | MacArthur Highway × Maysan Road (shared node) |
+| STOP-VAL-027 | MacArthur Highway / Cayetano Intersection | BOTH | 4 m | 1 m | MacArthur Highway × Cayetano Street (shared node) |
+| STOP-CAL-011 | Rizal Ave. / 8th Ave. West Intersection | BOTH | 3 m | 9 m | Rizal Avenue Extension × 8th Avenue (shared node) |
+| STOP-CAL-025 | Rizal Avenue / Jose Abad Santos Avenue Interchange | BOTH | 25 m | 8 m | Rizal Avenue × Abad Santos Avenue (shared node) |
+| STOP-MNL-004 | Jose Abad Santos Avenue / Morong Intersection | MALANDAY-RECTO | 5 m | 23 m | Abad Santos Avenue × Morong Street (shared node) |
+| STOP-MNL-005 | Jose Abad Santos Avenue / Corregidor Intersection | MALANDAY-RECTO | 4 m | 3 m | Abad Santos Avenue × Corregidor Street (shared node) |
+| STOP-MNL-007 | T. Mapua / Laguna Intersection | MALANDAY-RECTO | 3 m | 2 m | T. Mapua Street × Laguna Street (shared node) |
+| STOP-MNL-012 | San Lazaro / Oroquieta Intersection | BOTH | 2 m | 3 m | San Lazaro Street × Oroquieta Street (shared node) |
+| STOP-MNL-014 | Oroquieta / Alvarez Intersection | BOTH | 2 m | 1 m | Oroquieta Street × Alvarez Street (shared node) |
+| STOP-MNL-016 | Oroquieta / Mayhaligue Intersection | BOTH | 1 m | 10 m | Oroquieta Street × Mayhaligue Street (shared node) |
+| STOP-VAL-016 | Jollibee (Malinta) | BOTH | 8 m | 30 m | node 4080969239 'Jollibee' {'amenity': 'fast_food'} |
+| STOP-VAL-019 | Flying V Gas | RECTO-MALANDAY | 4 m | 16 m | way 288279051 'Flying V' {'amenity': 'fuel'} |
+| STOP-VAL-023 | Karuhatan Public Market | BOTH | 44 m | 41 m | node 597749863 'Karuhatan Public Market' {'amenity': 'marketplace'} |
+| STOP-VAL-026 | SM Center Valenzuela | BOTH | 40 m | 29 m | node 11268944565 'Cyberzone - SM City Valenzuela' {'shop': 'outpost'} |
+| STOP-VAL-028 | Novo Dep. Store | BOTH | 2 m | 15 m | node 2854408466 'Novo' {'shop': 'department_store'} |
+| STOP-MAL-001 | Calalang General Hospital | BOTH | 24 m | 49 m | way 134643140 'Calalang General Hospital' {'amenity': 'hospital'} |
+| STOP-MAL-005 | Potrero Heights Elementary School | BOTH | 61 m | 84 m | node 8204171634 'Potrero' {} |
+| STOP-CAL-003 | Bonifacio Market | BOTH | 34 m | 51 m | way 114098674 'Bonifacio Market' {'amenity': 'marketplace'} |
+| STOP-CAL-006 | Araneta Square Mall | BOTH | 54 m | 33 m | way 114098682 'Araneta Square Mall' {'shop': 'mall'} |
+| STOP-MNL-021 | Isetann | MALANDAY-RECTO | 44 m | 50 m | node 1976469675 'Isetann Cinerama Recto' {'shop': 'mall'} |
+
+### 9.3 Approved coordinate corrections (2)
+
+Both records were REJECTED (wrong Google results) and are now VERIFIED with the approved coordinate, `MANUALLY_VERIFIED`, `HIGH`. The original evidence is kept in the row's notes.
+
+| Stop | Name | Previous coordinate | Approved coordinate | Evidence |
+|---|---|---|---|---|
+| STOP-CAL-023 | LRT Papa Station | Google result 2,057 m away | 14.636014, 120.982279 | OpenStreetMap's only "R. Papa" LRT station; 2 m from the route |
+| STOP-CAL-012 | Rizal Ave. / 7th Ave. West | Google result 12.5 km away | 14.647365, 120.983715 | the only OpenStreetMap crossing; 8 m from the route; in field order |
+
+This is map verification, not field verification.
+
+### 9.4 Deferred corrections: PROPOSED_REVIEW (not applied)
+
+These rows are unchanged in the registry. They have no coordinate and are not eligible.
+
+| Stop | Name | Proposed coordinate | Why deferred |
+|---|---|---|---|
+| STOP-MAL-004 | Malabon City / Victoneta Avenue | 14.665623, 120.984195 | MEDIUM: reads the field note as MacArthur × Victoneta |
+| STOP-QC-002 | Light Rail Transit Line / Bulacan | 14.626746, 120.983068 | MEDIUM: interpretation (Rizal Ave × Bulacan St under the LRT) |
+| STOP-QC-005 | Jose Abad Santos / T. Bugallon | 14.626909, 120.978543 | MEDIUM: the one-way carriageways come within 29 m, but there is no shared node |
+
+### 9.5 Remaining exclusions (unchanged)
+
+STOP-MNL-020 Quezon Blvd / P. Paredes, STOP-MAL-002 CDC Manufacturing and STOP-VAL-029 Bread of Life remain VERIFIED rows listed in `canonical_stop_exclusions.json`. They are not eligible.
+
+The full audit re-confirmed each verdict:
+- **STOP-MNL-020:** the named roads never meet near the route.
+- **STOP-MAL-002 and STOP-VAL-029:** still no independent evidence.
+
+### 9.6 Remaining incorrect and unresolved records (evidence preserved, nothing invented)
+
+| Stop | Name | Status | Evidence |
+|---|---|---|---|
+| STOP-VAL-014 | MacArthur Highway / San Miguel Interchange | INCORRECT | the pin is at MacArthur × Balubaran St; no "San Miguel" street comes within 282 m of MacArthur |
+| STOP-CAL-010 | Rizal Avenue / Asistio | INCORRECT | the pin is at Rizal Ave × 11th Avenue; Asistio Street never comes within 226 m of Rizal Ave |
+| STOP-CAL-022 | Rizal Avenue / Road 1 | INCORRECT | the only coordinate is a wrong Google result; the only "Road 1" in OSM is about 5 km away |
+| STOP-VAL-024 | Macro LPG | INCORRECT | the only coordinate is 580 m off the route |
+| STOP-VAL-002 | MacArthur Highway / E. Pantaleon | REVIEW | the only OSM crossing contradicts the field order by about 235 m |
+| STOP-CAL-009 | McDonald's | REVIEW | chain store; the nearest OSM branch is 752 m from the pin |
+| STOP-CAL-005 | Araneta Square | ALIAS of STOP-CAL-006 | OpenStreetMap has one Araneta Square Mall; it stays REVIEW in the registry |
+
+Nine road-only records stay UNRESOLVED: 3rd Avenue West, Rizal Avenue, Cavite, Jose Abad Santos Avenue, T. Bugallon Street, Camarines, Felix Huertas, Oroquieta, Sulu.
+
+Four records are OUTSIDE_CORRIDOR (151–376 m off the route): Santos Encarnacion Elementary School, Iglesia Ni Cristo, General Rosendo Simon / Calle Uno, and P. Sevilla / 2nd Avenue West.
+
+### 9.7 Effect on the hotspots (actual matcher, same fixture, same thresholds)
+
+| | Named | Near | Unnamed |
+|---|---:|---:|---:|
+| Before | 9 | 7 | 38 |
+| After | 15 | 16 | 23 |
+
+Every cluster's id, centroid, point count, occupancy, load factor, tier, period, velocity and type is identical to production `1bb8a8a`. Only the label fields changed.
+
+The audit predicted 22 unnamed; the actual result is 23. The difference is Malanday → Recto hotspot #9, which stays unnamed because the Victoneta correction is deferred.
+
+| Hotspot | Before | After | Stop | Distance | physical_location_id |
+|---|---|---|---|---:|---|
+| Malanday → Recto #2 | Unnamed demand hotspot | Near Jollibee (Malinta) | STOP-VAL-016 | 109.0 m | — |
+| Malanday → Recto #4 | Unnamed demand hotspot | Near Karuhatan Public Market | STOP-VAL-023 | 99.5 m | — |
+| Malanday → Recto #5 | Unnamed demand hotspot | Near MacArthur Highway / Cayetano Intersection | STOP-VAL-027 | 72.5 m | — |
+| Malanday → Recto #7 | Unnamed demand hotspot | Calalang General Hospital | STOP-MAL-001 | 44.7 m | STOP-MAL-001 |
+| Malanday → Recto #10 | Unnamed demand hotspot | Potrero Heights Elementary School | STOP-MAL-005 | 72.0 m | STOP-MAL-005 |
+| Malanday → Recto #12 | Unnamed demand hotspot | Near Rizal Ave. / 7th Ave. West Intersection | STOP-CAL-012 | 139.3 m | — |
+| Malanday → Recto #13 | Unnamed demand hotspot | Rizal Avenue / Jose Abad Santos Avenue Interchange | STOP-CAL-025 | 73.7 m | STOP-CAL-025 |
+| Malanday → Recto #17 | Recto LRT | Near Recto LRT | STOP-MNL-022 | 62.3 m | — |
+| Malanday → Recto #23 | Unnamed demand hotspot | LRT Papa Station | STOP-CAL-023 | 37.5 m | STOP-CAL-023 |
+| Malanday → Recto #25 | Unnamed demand hotspot | Near T. Mapua / Laguna Intersection | STOP-MNL-007 | 116.7 m | — |
+| Malanday → Recto #30 | Unnamed demand hotspot | Near Oroquieta / Mayhaligue Intersection | STOP-MNL-016 | 144.7 m | — |
+| Malanday → Recto #32 | Unnamed demand hotspot | Near Novo Dep. Store | STOP-VAL-028 | 99.5 m | — |
+| Recto → Malanday #3 | Unnamed demand hotspot | Araneta Square Mall | STOP-CAL-006 | 54.8 m | STOP-CAL-006 |
+| Recto → Malanday #6 | Unnamed demand hotspot | MacArthur Highway / Cayetano Intersection | STOP-VAL-027 | 59.8 m | STOP-VAL-027 |
+| Recto → Malanday #7 | Unnamed demand hotspot | Near MacArthur Highway / Maysan Road Intersection | STOP-VAL-018 | 76.0 m | — |
+| Recto → Malanday #13 | Unnamed demand hotspot | Rizal Ave. / 7th Ave. West Intersection | STOP-CAL-012 | 8.4 m | STOP-CAL-012 |
+
+**Two NEAR results come from the existing tie rule. In each case two verified stops are effectively equally close:**
+- Malanday → Recto #5: Cayetano 72 m, SM Center Valenzuela 73 m.
+- Malanday → Recto #17: Recto LRT 62 m, Isetann 71 m.
+
+Neither hotspot claims to be either place, so neither carries a `physical_location_id`.
+
+**Cross-direction:** no shared `physical_location_id` yet. The closest pair is Malanday → Recto #5 and Recto → Malanday #6, 14 m apart: Recto → Malanday #6 is NAMED Cayetano, but Malanday → Recto #5 is tied between Cayetano and SM Center. Every other opposite-direction pair within 75 m is unnamed on both sides.
+
+**The remaining 23 unnamed hotspots:**
+- Some are genuinely unnamed: no verified place within 150 m.
+- The rest sit by places that are still REVIEW, incorrect, deferred or excluded.
+
+They are reported honestly as "Unnamed demand hotspot", and nothing was invented for them.
+
+## 10. Google verification (2026-11-29)
+
+**APIs.** No live Google call was possible: no `GOOGLE_MAPS_API_KEY` is configured in the project or the environment. The evidence is therefore Google's own responses from the existing integration's earlier runs:
+- `tools/geocoder/.cache/geocode_cache.json`: Places API v1 Text Search, 90 queries, up to 5 candidates each, with `placeId`, location, `types` and `granularity`;
+- `research/field_stops/out/google_results.json`: Places Text Search, several query attempts per place.
+
+Together these give 316 distinct Google candidates, covering 88 of the 90 records. Every candidate's granularity is `PLACE`.
+
+**Missing capability.** The following need a configured key and were not used:
+- the Geocoding API;
+- Place Details;
+- entrance and navigation points;
+- any new query, such as Rizal Ave & Cavite St, Datamex, school gates or the 5th Avenue LRT.
+
+**No other provider was substituted.** OpenStreetMap is used, as before, only as the independent cross-check.
+
+### 10.1 Classification of all 90 records
+
+| Class | Records |
+|---|---|
+| GOOGLE_CONFIRMED (47) | VAL-003, VAL-005, VAL-006, VAL-007, VAL-009, VAL-015, VAL-016, VAL-017, VAL-018, VAL-019, VAL-020, VAL-021, VAL-022, VAL-023, VAL-025, VAL-026, VAL-027, VAL-028, VAL-030, VAL-031, MAL-001, MAL-003, MAL-004, MAL-005, MAL-006, CAL-001, CAL-003, CAL-004, CAL-006, CAL-008, CAL-011, CAL-021, CAL-025, MNL-001, MNL-002, MNL-004, MNL-005, MNL-006, MNL-007, MNL-012, MNL-013, MNL-014, MNL-015, MNL-016, MNL-017, MNL-021, MNL-022 |
+| GOOGLE_CONFLICT (12) | VAL-004, VAL-010, VAL-014, CAL-009, CAL-010, CAL-012, CAL-020, CAL-022, CAL-023, QC-002, QC-005, MNL-020 |
+| GOOGLE_PARTIAL_MATCH (13) | CAL-017, CAL-019, QC-001, QC-003, MNL-003, QC-004, QC-006, MNL-008, MNL-009, MNL-010, MNL-011, MNL-018, MNL-019 |
+| GOOGLE_APPROXIMATE (1) | VAL-024 |
+| GOOGLE_NOT_FOUND (2) | VAL-002, CAL-014 |
+| NEEDS_FIELD_CONFIRMATION (14) | VAL-001, VAL-008, VAL-011, VAL-012, VAL-013, VAL-029, MAL-002, CAL-002, CAL-007, CAL-013, CAL-015, CAL-016, CAL-018, CAL-024 |
+| DUPLICATE_ALIAS (1) | CAL-005 |
+
+**GOOGLE_CONFIRMED.** For these records:
+- the coordinate is Google's own place or intersection result (recorded in `place_id` and `google_name`);
+- the independent OpenStreetMap feature or crossing agrees.
+
+**GOOGLE_CONFLICT on CAL-012 and CAL-023.** Google's result was the wrong place. Their coordinates were corrected from OpenStreetMap in PR #8.
+
+No record was classified GOOGLE_CONFIRMED_ENTRANCE: the cached responses carry no entrance or navigation points.
+
+### 10.2 Changes applied
+
+| Stop | Change | Coordinate | Google evidence |
+|---|---|---|---|
+| STOP-MAL-004 Malabon City / Victoneta Avenue | UNRESOLVED → VERIFIED (was deferred, PROPOSED_REVIEW) | 14.665623, 120.984195 (the OSM MacArthur × Victoneta crossing, 1 m from the route) | Google's result for the field query includes 'Victoneta Avenue' (4 Victoneta Ave; `ChIJGdNx5ia0lzMRsjIV7wuWrYs`) 16 m away. The earlier selected result was 901 m away and wrong. |
+| STOP-CAL-008 Ever Gotesco Grand Central | REVIEW → VERIFIED, renamed **SM City Grand Central** (field_name kept) | 14.654820, 120.984126 (Google's pin, 18 m from the route) | Google's top result for the field query is 'SM City Grand Central' (`shopping_mall`, `ChIJFVTb9US1lzMRg1-iYFlUdiw`). A shop's address reads 'Ever Gotesco Corporate Center Building 2 … SM City Grand Central'. OSM mall way/48173643 is 79 m away (centre of a large building). Confidence MEDIUM: the boarding point along the frontage is not established. |
+| STOP-CAL-005 Araneta Square | REVIEW → REJECTED as an alias of STOP-CAL-006 | none | Google holds several premise records for one mall (`ChIJ21yJ_…`, `ChIJJ7bs2y…`); OSM has a single Araneta Square Mall. |
+
+No other coordinate changed. In the review queue, CAL-008 moved OPEN → VERIFIED and CAL-005 OPEN → REJECTED.
+
+### 10.3 Still unresolved, and what is missing
+
+| Record(s) | Google evidence | Missing evidence |
+|---|---|---|
+| QC-002 LRT Line / Bulacan | Google returns Blumentritt, 465 m from the OSM proposal | which LRT-side point the field note means (Bulacan St, or the Blumentritt station) |
+| QC-005 Jose Abad Santos / T. Bugallon | Google returns streets in Quezon City | confirmation of the Tondo junction (the OSM near-miss is 29 m) |
+| MNL-020 Quezon Blvd / P. Paredes (excluded) | Google's intersection point conflicts with OSM | whether the stop is the Lerma × Mendoza × Quezon Blvd junction, about 270 m away |
+| MAL-002 CDC Manufacturing, VAL-029 Bread of Life (excluded) | the Google place sits at the pin | an independent or field confirmation |
+| QC-003 Cavite, MNL-019 Sulu, CAL-019 3rd Avenue | Google returns the road, or another junction | field confirmation that the stop is the single crossing with the route found in OSM |
+| QC-001, QC-004, QC-006, MNL-011, MNL-018 (road names along the route) | the road only | which point along the road |
+| MNL-010 Camarines | the road only; it never touches the route | what the field note refers to |
+| MNL-007 / MNL-008 Mapua | MNL-007 is confirmed (Google intersection + OSM). For MNL-008, Google returns Mapúa University in Intramuros | whether Tomas Mapua × Batangas is a real stop |
+| VAL-014 "San Miguel Interchange" | Google returns 'dalandanan' (a locality) | what the place is called locally: the pin is the Balubaran St junction |
+| MAL-005 Potrero Heights ES, VAL-030 Fatima | identity confirmed | the school gate; whether a hotspot by Datamex belongs to Fatima (Datamex was never queried) |
+| CAL-016, CAL-018 (C-3 / 4th Ave × M. H. del Pilar) | the crossing is confirmed by Google intersection results | the crossings are 73–85 m off the route; the relation to the route is unknown |
+| 5th Avenue LRT station, Lerma × Quezon Blvd | not queried | a Google lookup with a configured key, or field evidence |
+| Remaining single-source and chain records | see 10.1 | field confirmation |
+
+### 10.3a Effect on the hotspots (same matcher; analytics unchanged)
+
+| Dataset | Before (PR #8) named/near/unnamed | After |
+|---|---|---|
+| endpoint order · MALANDAY-RECTO | 7 / 14 / 12 | 7 / 15 / 11 |
+| page order · MALANDAY-RECTO | 7 / 13 / 13 | 7 / 14 / 12 |
+| endpoint order · RECTO-MALANDAY | 8 / 2 / 11 | 9 / 2 / 10 |
+| page order · RECTO-MALANDAY | 17 / 4 / 10 | 18 / 4 / 9 |
+
+**Datasets.** Both are the real-coordinates fixture through the production endpoint; production hotspots were not accessible.
+- **Endpoint order:** the trips in database insertion order.
+- **Page order:** the order the Demand Hotspots page sends.
+
+| Dataset | Hotspot | Before | After | Distance | physical_location_id |
+|---|---|---|---|---:|---|
+| endpoint order | Malanday → Recto #9 | Unnamed demand hotspot | Near Malabon City / Victoneta Avenue Intersection | 98.0 m | — |
+| page order | Malanday → Recto #7 | Unnamed demand hotspot | Near Malabon City / Victoneta Avenue Intersection | 98.0 m | — |
+| endpoint order | Recto → Malanday #15 | Unnamed demand hotspot | SM City Grand Central | 69.5 m | STOP-CAL-008 |
+| page order | Recto → Malanday #14 | Unnamed demand hotspot | Malabon City / Victoneta Avenue Intersection | 24.2 m | STOP-MAL-004 |
+
+Cross-direction identities in the page order are STOP-MAL-001 Calalang and STOP-MAL-003 Del Monte, both unchanged. The Victoneta pair is Malanday → Recto #7 "Near" (98 m) and Recto → Malanday #14 NAMED (24 m), so it does not share an identity.
+
+## 11. Evidence-derived geolocation corrections (2026-11-29)
+
+**Evidence used (offline, no live calls):**
+- **OpenStreetMap snapshot:** road geometry, junction nodes and named places.
+- **Cached Google Places results:** the same caches as section 10. There is still no Google API key, so no new Google request was made.
+- **Field inventory order:** the MR#/RM# sequence numbers.
+- **Route polylines:** `corridor.py`.
+- **Fixture hotspot centroids:** used only to report effects. A coordinate was never moved toward a hotspot centroid.
+
+**Method for road-only field entries.** A road-only entry, such as "Cavite", is a stop at the place where the jeepney route crosses that street. A crossing is accepted only when all four conditions hold:
+1. **It is a real OSM junction.** Either the two named roads share a node, or one road's end lies within 8 m of the other road (this catches separately mapped one-way carriageways).
+2. **It is on the route.** The junction lies at most 15 m from the route polyline in every direction the record serves.
+3. **It is in field order.** Its position along the route falls between the record's VERIFIED neighbours, with a 150 m tolerance.
+4. **It is unambiguous.** It is the only such crossing in that window.
+
+Accepted records get `coordinate_source = MANUALLY_VERIFIED`, `coordinate_confidence = MEDIUM`, and a note saying this is map verification, not field verification. Stable ids, `field_name` and all earlier notes are kept; the new notes are appended.
+
+### 11.1 New locations (UNRESOLVED → VERIFIED)
+
+| Record | Field entry | Registered as | Coordinate | Route offset | Field-order window |
+|---|---|---|---|---|---|
+| STOP-QC-003 (RECTO-MALANDAY) | "Cavite, Quezon City" (RM#11) | Rizal Avenue / Cavite Street Intersection | 14.624251, 120.982942 | RM 6 m | between MNL-012 and MNL-002 ✔ |
+| STOP-CAL-019 (BOTH) | "3th Avenue West, Caloocan City" (MR#52, RM#22) | Rizal Avenue Extension / 3rd Avenue Intersection | 14.641766, 120.983473 | MR 14 m, RM 2 m | between CAL-012 and CAL-021, both directions ✔ |
+| STOP-MNL-019 (MALANDAY-RECTO) | "Sulu, City of Manila" (MR#76) | Fugoso Street / Sulu Street Intersection | 14.607613, 120.984414 | MR 2 m | between MNL-016 and MNL-021, before MR#77 ✔ |
+
+Notes on these three:
+- **Sulu:** Fugoso Street is the route road at the crossing. The other Sulu Street crossings in the window are 44–49 m off the route, on parallel streets.
+- **3rd Avenue:** OSM's 3rd Avenue runs on both the west and the east side of Rizal Avenue Extension.
+- **Cavite:** the junction lies in Manila. `city` keeps the field city, as for every other record, and `resolved_city` already says Manila.
+
+### 11.2 Reviewed and kept (no coordinate or status change)
+
+| Record | Finding | Decision |
+|---|---|---|
+| STOP-CAL-025 Rizal Ave / Jose Abad Santos Interchange | Two OSM junction clusters: the main crossing (14.631901, 120.980676; 15 nodes) 27.6 m from the registry point, and a ramp/carriageway cluster (14.632602, 120.980648; 5 nodes) 72.8 m away. The registry point is Google's intersection result, 8 m from the route. | **Kept.** It lies within the crossing's extent. Moving it to the second cluster would only fit it to a hotspot centroid. |
+| STOP-MAL-005 Potrero Heights Elementary School | The OSM school polygon is the grounds. The registry point is the roadside frontage, 23 m from the route. | **Kept:** the stop is the roadside access, not the grounds centroid. |
+| STOP-VAL-030 Our Lady of Fatima University | OSM shows the Fatima University Medical Center 33 m away, the university 65 m away and Datamex Computer College 128 m away. Google shows several OLFU places 0–28 m away. Datamex is not a field stop. | **Kept.** Datamex is not added; the field inventory has no such entry. |
+| STOP-MNL-007 T. Mapua / Laguna | The OSM junction is 2.8 m away. | **Kept** (confirmed). |
+| STOP-MNL-020 Quezon Blvd / P. Paredes | The coordinate is 3.1 m from the P. Paredes × Mendoza Blvd junction, not at Quezon Blvd. | **Stays excluded.** The exclusions file is unchanged. |
+
+### 11.3 Identity finding, not promoted
+
+**STOP-CAL-013 "Asia Trust Bank":**
+- At the candidate pin, both Google (place `ChIJE91oPtS1lzMRXv_Z_ZqfKiU`, 0 m) and OSM (`node/13305195531`, 4 m) show **Asia United Bank**.
+- The only Asiatrust Development Bank in the evidence is 667 m away and 621 m off the route.
+- The field name most likely means Asia United Bank, but the names differ, the pin is 45 m from STOP-CAL-012, and nothing confirms it in the field.
+- **Decision:** it stays REVIEW with no coordinate. The finding is in the notes and in the review queue.
+
+### 11.4 Still unresolved, and why
+
+| Record(s) | Reason |
+|---|---|
+| STOP-MNL-008 Tomas Mapua / Batangas, STOP-MNL-003 Oroquieta / Batangas | The snapshot has no road named Batangas. |
+| STOP-QC-005 JAS / T. Bugallon | No junction under the strict rule (29 m gap between the mapped roads). Google evidence conflicts, so it stays deferred. |
+| STOP-QC-002 Bulacan | Still deferred (section 10). |
+| STOP-CAL-015 J. Teodoro / 5th Ave, CAL-016, CAL-017, CAL-018 | No route-adjacent crossing in the snapshot. The "5th Ave LRT station" is not a field inventory entry, so it is not added. |
+| STOP-VAL-002 E. Pantaleon | OSM has only "G. Pantaleon Street", and it is outside the field-order window. |
+| STOP-VAL-014 "San Miguel" Interchange | A MacArthur × Balubaran crossing is in the window, 9 m from a hotspot. Nothing named San Miguel exists in the snapshot or the Google evidence, so the name cannot be verified. |
+| STOP-CAL-007 Monumento, CAL-009 McDonald's, CAL-020 BDO | **Monumento:** the OSM monument is 117 m from the pin. **McDonald's:** only one source. **BDO:** the Google pin is a wrong result; the OSM branch is 302 m away. |
+| VAL-001/004/010/013, CAL-010/022, VAL-024 and the other single-source records | No new evidence beyond section 10. |
+
+### 11.5 Effect on the hotspots (same matcher, thresholds and analytics)
+
+| Dataset | Before named/near/unnamed | After |
+|---|---|---|
+| endpoint order · MALANDAY-RECTO (33) | 7 / 15 / 11 | 9 / 15 / 9 |
+| page order · MALANDAY-RECTO (33) | 7 / 14 / 12 | 9 / 15 / 9 |
+| endpoint order · RECTO-MALANDAY (21) | 9 / 2 / 10 | 10 / 2 / 9 |
+| page order · RECTO-MALANDAY (31) | 18 / 4 / 9 | 19 / 4 / 8 |
+
+| Dataset | Hotspot | Before | After | Distance | physical_location_id |
+|---|---|---|---|---:|---|
+| endpoint · MR | #16 | Unnamed | Near Fugoso Street / Sulu Street Intersection | 141.7 m | — |
+| endpoint · MR | #21 | Unnamed | Rizal Avenue Extension / 3rd Avenue Intersection | 60.8 m | STOP-CAL-019 |
+| endpoint · MR | #30 | Near Oroquieta / Mayhaligue (144.7 m) | Fugoso Street / Sulu Street Intersection | 36.6 m | STOP-MNL-019 |
+| page · MR | #18 | Unnamed | Rizal Avenue Extension / 3rd Avenue Intersection | 60.8 m | STOP-CAL-019 |
+| page · MR | #26 | Unnamed | Fugoso Street / Sulu Street Intersection | 29.8 m | STOP-MNL-019 |
+| page · MR | #27 | Unnamed | Near Fugoso Street / Sulu Street Intersection | 146.2 m | — |
+| endpoint · RM | #11 | Unnamed | Rizal Avenue Extension / 3rd Avenue Intersection | 10.4 m | STOP-CAL-019 |
+| page · RM | #23 | Unnamed | Rizal Avenue / Cavite Street Intersection | 25.3 m | STOP-QC-003 |
+
+What did not change:
+- **Other hotspots:** three stay unnamed; only their reported nearest distance shrank (endpoint RM #12, page RM #2 and #25).
+- **Clusters:** in all four runs every centroid, point count and demand tier is identical before and after.
+- **Cross-direction identity:** the endpoint order now shares one physical location across directions: STOP-CAL-019, at Malanday → Recto #21 and Recto → Malanday #11.
+
+No DBSCAN, threshold, matcher, route, analytics, schema, API or frontend change was made.
+
+
+## 12. Every hotspot named, on every map (2026-11-30)
+
+### 12.1 Root causes
+
+| # | Defect | Effect |
+|---|---|---|
+| 1 | `/{trip_id}/dbscan`, `/dbscan-kalman` and `/wdbscan` never attached `canonical_stop_match`. | **Single Trip:** re-running DBSCAN or comparing algorithms showed every hotspot as unnamed, even next to a verified stop. |
+| 2 | `/{trip_id}/run-all`, `/merged/run-all` and `/merged/compare` built clusters by hand and dropped `cluster_type` and `avg_velocity_ms`. | Every cluster arrived as `TRUE_STOP` at 0 m/s. Type counts and the trip map's label placement were wrong. |
+| 3 | The trip map (`TripMap.jsx`) showed no hotspot name at all (only "C-id · type"). It also carried its own hard-coded list of 61 "field-verified ground truth" stops, rounded to about 100 m and including excluded and rejected records (Bread of Life, CDC, Quezon/P. Paredes, Tomas Mapua/Batangas). | Its stop layer contradicted the registry. |
+| 4 | The trip map snapped every GPS log **and every DBSCAN centroid** onto the corridor polyline before drawing. | Recorded positions and hotspot coordinates were shown moved. |
+| 5 | By Day and All Trips merged **both directions** into one clustering run, and By Day had no map. | Hotspots mixed both sides of the corridor. Only BOTH stops could name them, because a mixed selection has no direction. |
+| 6 | A hotspot with no verified stop within 150 m was labelled "Unnamed demand hotspot". | There was no stable or geographic name for honest non-matches. |
+
+**Checked and not defective:**
+- Registry loading and lat/lon order: every VERIFIED row is in the corridor box, and there are no duplicate ids.
+- Source/backend CSV parity: byte-identical.
+- The Haversine (`corridor.haversine_m`), the bands, the tie, contest and duplicate rules, and direction eligibility.
+- The Demand Hotspots data path.
+
+**Tie rule:** every hotspot with an eligible stop within 75 m that is not NAMED is a tie, kept on purpose: Cayetano vs SM Center at 72.5 m, and Recto LRT vs Isetann at 62.3 m. There are no unexplained misses.
+
+### 12.2 Changes
+
+- **Naming hierarchy** (`canonical_stop_match.py`, the only matcher). `label_source` is new:
+
+  | `label_source` | Label | When |
+  |---|---|---|
+  | `VERIFIED_STOP` | the verified stop's name | NAMED |
+  | `NEAR_VERIFIED_STOP` | "Near <stop>" | NEAR, tied or contested |
+  | `ROAD` | "Along <road>" | UNNAMED, but the centroid is certainly on one named road of the route |
+  | `GENERIC` | "Demand hotspot at <lat>, <lon>" | UNNAMED otherwise. Stable, because it comes from the centroid only. |
+
+  ROAD and GENERIC stay band UNNAMED, with no `canonical_stop_id` and no `physical_location_id`.
+
+- **Route roads** (`route_roads.py` and `app/data/route_roads.json`):
+  - The road a hotspot is on is read from a per-direction table of polyline stretches. `scripts/build_route_roads.py` generates the table from the OpenStreetMap snapshot (Overpass, OSM base 2026-11-29T10:10Z, ODbL).
+  - **How the table is built:** the route is sampled every 5 m; each sample takes the nearest drivable named way within 12 m. A sample is left unnamed when a different road is within 3 m. Short runs are dropped, and the same road is joined across cross-street gaps of 80 m or less.
+  - **When a road is returned:** only when the centroid is within 40 m of its direction's polyline, and at least 20 m inside one stretch. A hotspot at a change of road gets no road.
+  - **Mixed selections:** both polylines must agree.
+
+- **Endpoints:**
+  - All nine cluster outputs go through `_cluster_to_dict` and `_attach_canonical_names`.
+  - New read-only `GET /analytics/canonical-stops?direction=` returns the matcher's own candidate set: ADMIN-only, with no database access.
+
+- **Frontend:**
+  - `hotspotLabel(match, cluster)` formats all four sources and never returns blank. An older backend's payload falls back to the same centroid label.
+  - Demand Hotspots, the Analytics Engine cards and the Stop Detection table (new Location column), and the trip map all call it.
+
+- **Trip map:**
+  - Each cluster tooltip shows the hotspot name.
+  - Verified stops come from the registry endpoint, one marker per stop and only for the trip's direction. The callers pass the trip's recorded direction.
+  - GPS and centroids are drawn as recorded.
+
+- **By Day / All Trips:**
+  - A direction selector (default Malanday → Recto); the merged run uses only that direction's trips.
+  - A new "Day map" opens the trip map in whole-day mode: the merged run's own named clusters, one GPS path per trip, and no START/END pins.
+
+**Unchanged:**
+- DBSCAN parameters, filtering, centroids, occupancy, load factor, demand tiers, the bands and the tie rules.
+- The registry, the exclusions and the Demand Hotspots basemap.
+
+### 12.3 Hotspot labels on the real-coordinate fixture
+
+| Dataset | Clusters | Verified stop | Near verified stop | Road | Generic | Blank |
+|---|---:|---:|---:|---:|---:|---:|
+| endpoint · Malanday → Recto | 33 | 9 | 15 | 4 | 5 | 0 |
+| page · Malanday → Recto | 33 | 9 | 15 | 4 | 5 | 0 |
+| endpoint · Recto → Malanday | 21 | 10 | 2 | 8 | 1 | 0 |
+| page · Recto → Malanday | 31 | 19 | 4 | 8 | 0 | 0 |
+
+**Why the remaining generic labels stay generic:**
+- **Road changes:** T. Mapua → F. Yuseco at two hotspots, and the Mendoza Blvd / Recto end.
+- **Ambiguous stretch:** the Rizal Avenue Extension stretch between about 10.35 and 10.76 km on Malanday → Recto, where another named road runs alongside.
+- **Off the route:** one Recto → Malanday hotspot 149 m from the polyline.
+
+No road is guessed in any of these cases.
+
+### 12.4 Verified-stop geolocation (52 eligible)
+
+- **Coordinates:** every VERIFIED record is valid, in lat/lon order and inside the corridor.
+- **Intersections:** within 30 m of a route they serve.
+- **Set-back landmarks:** within 100 m. The largest offsets are Karuhatan Public Market 88 m, South Supermarket 87 m and Malinta Elementary School 78 m; each is pinned on the building.
+- **Far-side BOTH stops:** the four Oroquieta intersections (MNL-012/014/015/016) are recorded in both directions, but lie about 100 m from the Malanday → Recto polyline. As section 4 decided, they can only produce "Near" on that side; a regression test pins this.
+- **Duplicates:** no two eligible records lie within the 15 m duplicate radius.
+

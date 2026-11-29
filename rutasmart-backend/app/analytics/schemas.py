@@ -46,6 +46,20 @@ class CanonicalStopMatchOut(BaseModel):
     # set only for NAMED. Opposite-direction hotspots with the same id are
     # the same place; their analytics stay separate.
     physical_location_id:      Optional[str]   = None
+    # Where display_name came from: VERIFIED_STOP | NEAR_VERIFIED_STOP |
+    # ROAD | GENERIC. ROAD ("Along <road>") and GENERIC ("Demand hotspot at
+    # <lat>, <lon>") are UNNAMED fallbacks, never a verified stop.
+    label_source:              str             = ""
+    road_name:                 Optional[str]   = None
+
+
+class CanonicalStopOut(BaseModel):
+    """One verified canonical stop that can name a hotspot (read-only)."""
+    canonical_stop_id: str
+    canonical_name:    str
+    direction:         str            # BOTH | MALANDAY-RECTO | RECTO-MALANDAY
+    latitude:          float
+    longitude:         float
 
 
 class StopClusterOut(BaseModel):

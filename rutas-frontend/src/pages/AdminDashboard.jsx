@@ -479,7 +479,7 @@ function TripsTab({ trips, aggregate, onDelete, onExport, onMap, exportingId, ex
                           ))}
                         </div>
                         <div style={{ display: "flex", gap: 7 }}>
-                          <button onClick={() => onMap(t.trip_id)} className="trips-action-btn" style={{ background: "rgba(2,136,209,0.10)", color: "#0288d1", border: "1px solid rgba(2,136,209,0.25)" }}>🗺 Map</button>
+                          <button onClick={() => onMap(t.trip_id, t.direction)} className="trips-action-btn" style={{ background: "rgba(2,136,209,0.10)", color: "#0288d1", border: "1px solid rgba(2,136,209,0.25)" }}>🗺 Map</button>
                           <button onClick={() => onExport(t.trip_id, t.jeep_code)} disabled={exportingId === t.trip_id} className="trips-action-btn"
                             style={{ background: exportDoneId === t.trip_id ? "rgba(48,209,88,0.10)" : "rgba(66,165,245,0.10)", color: exportDoneId === t.trip_id ? "#1a6630" : "#42a5f5", border: `1px solid ${exportDoneId === t.trip_id ? "rgba(48,209,88,0.30)" : "rgba(66,165,245,0.30)"}` }}>
                             {exportingId === t.trip_id ? "…" : exportDoneId === t.trip_id ? "✓ Done" : "⬇ CSV"}
@@ -724,7 +724,7 @@ function AggregateTab({ aggregate, aggLoading, onMap }) {
                       {lf != null ? `${lf.toFixed(0)}%` : "—"}
                     </td>
                     <td>
-                      <button onClick={() => onMap(t.trip_id)} className="trips-action-btn" style={{ background: "rgba(2,136,209,0.10)", color: "#0288d1", border: "1px solid rgba(2,136,209,0.25)" }}>🗺 Map</button>
+                      <button onClick={() => onMap(t.trip_id, t.direction)} className="trips-action-btn" style={{ background: "rgba(2,136,209,0.10)", color: "#0288d1", border: "1px solid rgba(2,136,209,0.25)" }}>🗺 Map</button>
                     </td>
                   </tr>
                 );
@@ -826,6 +826,8 @@ export default function AdminDashboard() {
   const [exportingId,  setExportingId]  = useState(null);
   const [exportDoneId, setExportDoneId] = useState(null);
   const [mapTripId,    setMapTripId]    = useState(null);
+  const [mapTripDir,   setMapTripDir]   = useState(null);
+  const openMap = (id, dir) => { setMapTripId(id); setMapTripDir(dir || null); };
   const [importing,    setImporting]    = useState(false);
   const [importMsg,    setImportMsg]    = useState(null);
 
@@ -907,9 +909,9 @@ export default function AdminDashboard() {
     if (loading) return <div className="admin-loading">Loading…</div>;
     switch (tab) {
       case "overview":   return <Overview stats={stats} trips={trips} aggregate={aggregate} />;
-      case "trips":      return <TripsTab trips={trips} aggregate={aggregate} onDelete={handleDelete} onExport={handleExport} onMap={setMapTripId} exportingId={exportingId} exportDoneId={exportDoneId} deletingId={deletingId} importMessage={importMsg} importing={importing} onImportFile={handleImportFile} />;
+      case "trips":      return <TripsTab trips={trips} aggregate={aggregate} onDelete={handleDelete} onExport={handleExport} onMap={openMap} exportingId={exportingId} exportDoneId={exportDoneId} deletingId={deletingId} importMessage={importMsg} importing={importing} onImportFile={handleImportFile} />;
       case "conductors": return <ConductorsTab conductors={conductors} onRefresh={fetchData} />;
-      case "aggregate":  return <AggregateTab aggregate={aggregate} aggLoading={aggLoading} onMap={setMapTripId} />;
+      case "aggregate":  return <AggregateTab aggregate={aggregate} aggLoading={aggLoading} onMap={openMap} />;
       case "analytics":  return <AnalyticsTab aggregate={aggregate} />;
       case "stopzones":  return <PublishStopZonesPanel />;
       case "zonemgmt":   return <StopZoneManagement />;
@@ -964,7 +966,7 @@ export default function AdminDashboard() {
       </div>
 
       {mapTripId && createPortal(
-        <TripMap tripId={mapTripId} onClose={() => setMapTripId(null)} />,
+        <TripMap tripId={mapTripId} direction={mapTripDir} onClose={() => setMapTripId(null)} />,
         document.body
       )}
     </>
