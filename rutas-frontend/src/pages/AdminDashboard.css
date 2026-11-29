@@ -1378,3 +1378,25 @@
   .rs-status-line { font-size: 13px; padding: 10px 12px; }
   .rs-details-body { padding: 4px 12px 14px; }
 }
+
+/* ── Desktop: fixed, independently scrolling sidebar ─────────────────────────
+   The shell is the viewport height; the sidebar stays put (scrolling on its
+   own when Research tools is expanded) and only the main column scrolls.
+   Below 769px the sidebar becomes a top bar and normal page scroll returns. */
+@media (min-width: 769px) {
+  .admin-page { height: 100dvh; }
+  .admin-sidebar {
+    position: sticky;
+    top: 0;
+    height: 100dvh;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  .admin-main {
+    height: 100dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+}

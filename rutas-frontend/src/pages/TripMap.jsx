@@ -10,15 +10,23 @@
  *   OFF        corridor reference line, raw GPS readings, corridor bounds —
  *              one click away in the toolbar / legend panel
  *
+ * Two geometries, never mixed (app/analytics/route_display.py):
+ *  - ANALYTICAL: the recorded GPS readings and DBSCAN centroids. Shown as
+ *    recorded in the GPS detail layer and in every popup; never changed.
+ *  - DISPLAY: the trip path drawn as the direction's route between the
+ *    positions the readings project to (continuity-aware: no jumps between
+ *    parts of the route, no reversing, spikes skipped, gaps and off-route
+ *    stretches left as breaks), and hotspot / stop markers drawn on the
+ *    route when within 50 / 100 m of it. Display only.
+ *
  * Data rules (unchanged by this view):
- *  - GPS positions and DBSCAN centroids are drawn exactly as recorded and
- *    returned; nothing is snapped to the corridor or moved to a stop.
  *  - Hotspot names come from the backend matcher via hotspotLabel(), the
  *    formatter shared with Demand Hotspots, Stop Zones and the Analytics
  *    Engine. Verified stops come from the same registry
  *    (GET /analytics/canonical-stops), for the trip's direction only.
- *  - Heat = demand intensity: occupancy-weighted GPS readings, capped at the
- *    95th percentile (utils/mapPresentation.js). Stored values untouched.
+ *  - Heat = demand intensity from trip-aware route segments: each trip's mean
+ *    occupancy once per 50 m of route, averaged over trips, drawn on the
+ *    route (utils/mapPresentation.js). Not GPS reading density.
  *  - Whole-day mode (tripIds + merged clusters): one direction, one path per
  *    trip, the clusters of the merged By Day run.
  *
@@ -35,12 +43,12 @@ import {
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../config/basemap";
-import { getCanonicalStops, getRawLogs, runAllAnalytics } from "../services/api";
+import { getCanonicalStops, getRawLogs, getRouteDisplay, runAllAnalytics } from "../services/api";
 import { hotspotLabel } from "../utils/adminFormatters";
 import { DIRECTION_OPTIONS, RM, directionForTrip, stopsForDirection, tracksByTrip } from "../utils/tripMapData";
 import {
-  LEGEND_SWATCH, TRIP_HEAT_OPTIONS, TRIP_HEAT_RADIUS, STOP_STYLE, hotspotOutline, labelBudget, markerKind,
-  binnedDemandHeat, samplePoints,
+  LEGEND_SWATCH, ROUTE_HEAT_OPTIONS, STOP_STYLE, hotspotOutline, labelBudget, markerKind,
+  markerPosition, samplePoints, segmentHeat,
 } from "../utils/mapPresentation";
 import { filterLogsByQuality } from "../utils/logQuality";
 import { createLatestGate, isAbortError } from "../utils/latestRequest";
@@ -164,6 +172,8 @@ export default function TripMap({
   const [clusterErr,  setClusterErr]  = useState(null);
   const [tripClusters, setTripClusters] = useState([]);
   const [stops,       setStops]       = useState([]);
+  const [routeDisplay, setRouteDisplay] = useState(null);   // display geometry + demand segments
+  const [routeErr,    setRouteErr]    = useState(null);
   const [loading,     setLoading]     = useState(true);
   const [error,       setError]       = useState(null);
 
@@ -197,7 +207,7 @@ export default function TripMap({
     if (!idsKey) return;
     const { signal, isCurrent } = gate.begin();
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setLoading(true); setError(null); setClusterErr(null); setSelectedId(null);
+    setLoading(true); setError(null); setClusterErr(null); setSelectedId(null); setRouteErr(null);
     const list = idsKey.split(",");
 
     // Single trip: its own run-all (clusters + names). Whole day: the merged
@@ -214,11 +224,18 @@ export default function TripMap({
         });
     const logsPromise = Promise.all(list.map(id =>
       getRawLogs(id, "all", { signal }).then(r => [id, r.data || []])));
+    // Display geometry and demand segments. Optional: on failure the map
+    // falls back to the recorded path and says so.
+    const displayPromise = getRouteDisplay(list.join(","), { signal }).catch(e => {
+      if (isCurrent() && !isAbortError(e)) setRouteErr("Route-constrained path unavailable — showing the recorded GPS path.");
+      return null;
+    });
 
-    Promise.all([logsPromise, analyticsPromise])
-      .then(([pairs, analyticsRes]) => {
+    Promise.all([logsPromise, analyticsPromise, displayPromise])
+      .then(([pairs, analyticsRes, displayRes]) => {
         if (!isCurrent()) return;
         setLogsByTrip(Object.fromEntries(pairs));
+        setRouteDisplay(displayRes?.data || null);
         setTripClusters(analyticsRes?.data?.dbscan?.clusters || []);
         // overallLF: the trip-level load factor the backend already computes —
         // mean of occupancy / official_capacity across every GPS log. Read
@@ -305,8 +322,15 @@ export default function TripMap({
   // ── Derived layers (memoised: no rebuild on popup / zoom / selection) ──
   // The recorded positions, as recorded. Never snapped to the corridor.
   const filteredLogs = logs;
-  // Demand heat, re-binned at the current zoom (see utils/mapPresentation.js).
-  const heatPoints = useMemo(() => binnedDemandHeat(filteredLogs, mapZoom, TRIP_HEAT_RADIUS), [filteredLogs, mapZoom]);
+  // DISPLAY path: route pieces per trip from the backend (route_display.py).
+  const displayPieces = useMemo(
+    () => (routeDisplay?.trips || []).flatMap(t => (t.pieces || []).map((piece, i) => ({ key: `${t.trip_id}-${i}`, piece }))),
+    [routeDisplay]);
+  const fitPoints = useMemo(() => (displayPieces.length
+    ? displayPieces.flatMap(p => p.piece.map(([lat, lon]) => ({ lat, lon })))
+    : filteredLogs), [displayPieces, filteredLogs]);
+  // Demand heat from trip-aware route segments, grouped at the current zoom.
+  const heat = useMemo(() => segmentHeat(routeDisplay?.segments, mapZoom), [routeDisplay, mapZoom]);
   const detailPoints = useMemo(
     () => (showDots ? samplePoints(filteredLogs, GPS_DETAIL_LIMIT) : []), [showDots, filteredLogs]);
 
@@ -316,7 +340,7 @@ export default function TripMap({
     .filter(c => tierFilter === "all" || c.demand_tier === tierFilter)
     .map(c => {
       const hl = hotspotLabel(c.canonical_stop_match, c);
-      return { c, hl, ...markerKind(hl) };
+      return { c, hl, pos: markerPosition(c, "centroid_lat", "centroid_lon"), ...markerKind(hl) };
     }), [clusters, tierFilter]);
 
   // ── Which names are shown permanently ──────────────────────────────────
@@ -340,16 +364,17 @@ export default function TripMap({
     const keepC = new Set();
     const budget = labelBudget(mapZoom);
     const ordered = labelled.slice().sort((a, b) => clusterDemand(b.c) - clusterDemand(a.c));
-    for (const { c } of ordered) {
+    for (const { c, pos } of ordered) {
       if (keepC.size >= budget) break;
-      const p = projectPx(c.centroid_lat, c.centroid_lon, mapZoom);
+      const p = projectPx(pos[0], pos[1], mapZoom);
       const box = { x1: p.x - CL_W / 2 - GAP, x2: p.x + CL_W / 2 + GAP, y1: p.y - 14 - CL_H - GAP, y2: p.y - 14 + GAP };
       if (fits(box)) { placed.push(box); keepC.add(c.cluster_id); }
     }
     const keepS = new Set();
     if (mapZoom >= 16) {
       for (const s of stops) {
-        const p = projectPx(s.latitude, s.longitude, mapZoom);
+        const sp = markerPosition(s, "latitude", "longitude");
+        const p = projectPx(sp[0], sp[1], mapZoom);
         const box = { x1: p.x + 6, x2: p.x + 6 + ST_W, y1: p.y - ST_H / 2, y2: p.y + ST_H / 2 };
         if (fits(box)) { placed.push(box); keepS.add(s.canonical_stop_id); }
       }
@@ -417,9 +442,9 @@ export default function TripMap({
           <div className="tripmap-toggles" role="group" aria-label="Map layers">
             {[
               { key: "trace",   label: dayMode ? "Trip paths" : "Trip path", state: showTrace, setter: setShowTrace,
-                hint: "The recorded GPS path, as recorded" },
+                hint: "Route-constrained path: the readings projected onto the route (display only). Raw readings: GPS detail" },
               { key: "heat",    label: "Demand heat", state: showHeat,    setter: setShowHeat,
-                hint: "Occupancy-weighted GPS readings" },
+                hint: "Passengers on board along the route, each trip counted once per 50 m" },
               { key: "cluster", label: "Hotspots",    state: showCluster, setter: setShowCluster,
                 hint: "Detected demand hotspots (DBSCAN centroids)" },
               { key: "stops",   label: "Verified stops", state: showStops, setter: setShowStops,
@@ -427,7 +452,7 @@ export default function TripMap({
               { key: "route",   label: "Corridor",    state: showRoute,   setter: setShowRoute,
                 hint: "Reference corridor line (not the recorded path)" },
               { key: "dots",    label: "GPS detail",  state: showDots,    setter: setShowDots,
-                hint: `Individual readings (at most ${GPS_DETAIL_LIMIT.toLocaleString()}, evenly sampled)` },
+                hint: `Raw GPS readings as recorded (diagnostic; at most ${GPS_DETAIL_LIMIT.toLocaleString()}, evenly sampled)` },
             ].map(({ key, label, state, setter, hint }) => (
               <button
                 key={key}
@@ -496,6 +521,9 @@ export default function TripMap({
         {clusterErr && (
           <div className="rs-banner rs-banner-warn">⚠️ {clusterErr}</div>
         )}
+        {routeErr && (
+          <div className="rs-banner rs-banner-warn">⚠️ {routeErr}</div>
+        )}
         {stats && stats.outOfCorridor > 0 && (
           <div className="rs-banner rs-banner-info">
             ℹ️ <strong>{stats.outOfCorridor}</strong> log{stats.outOfCorridor === 1 ? "" : "s"} recorded
@@ -532,7 +560,7 @@ export default function TripMap({
               <ZoomControl position="bottomright" />
               <ScaleControl position="bottomleft" imperial={false} />
 
-              <FitToData logs={filteredLogs} fallback={corridorPath} fitTrigger={fitTrigger} />
+              <FitToData logs={fitPoints} fallback={corridorPath} fitTrigger={fitTrigger} />
 
               {/* Corridor bbox (legend panel) */}
               {showBBox && (
@@ -549,27 +577,37 @@ export default function TripMap({
                   pathOptions={{ color: "#42a5f5", weight: 2, opacity: 0.45, dashArray: "2,6" }} />
               )}
 
-              {/* Recorded path: one line per trip, never joined across trips,
-                  restrained, in a pane BELOW the heat so demand reads on top
-                  of it (paths 380 < heat 390 < markers 400). */}
+              {/* Trip path, in a pane BELOW the heat (paths 380 < heat 390 <
+                  markers 400). DISPLAY geometry: the route between the
+                  positions the readings project to, one line per run, never
+                  joined across trips or across GPS gaps. Only if the display
+                  geometry is unavailable is the recorded path drawn instead. */}
               <Pane name="rs-paths" style={{ zIndex: 380 }}>
-              {showTrace && tracks.map(t => t.points.length > 1 && (
+              {showTrace && displayPieces.map(({ key, piece }) => piece.length > 1 && (
                 <Polyline
-                  key={`trace-${t.tripId}`}
-                  positions={t.points.map(l => [l.lat, l.lon])}
+                  key={`trace-${key}`}
+                  positions={piece}
                   interactive={false}
                   pathOptions={{
                     color: PATH_COLOR,
-                    weight: dayMode ? 2 : 3,
-                    opacity: anySelected ? 0.3 : (dayMode ? 0.5 : 0.75),
+                    weight: dayMode ? 2.5 : 3.5,
+                    opacity: anySelected ? 0.3 : (dayMode ? 0.55 : 0.8),
                     lineJoin: "round",
                   }}
+                />
+              ))}
+              {showTrace && !displayPieces.length && tracks.map(t => t.points.length > 1 && (
+                <Polyline
+                  key={`raw-${t.tripId}`}
+                  positions={t.points.map(l => [l.lat, l.lon])}
+                  interactive={false}
+                  pathOptions={{ color: PATH_COLOR, weight: 2, opacity: 0.6, dashArray: "4,6" }}
                 />
               ))}
               </Pane>
 
               {/* Demand intensity */}
-              <HeatLayer points={heatPoints} options={TRIP_HEAT_OPTIONS}
+              <HeatLayer points={heat.points} options={ROUTE_HEAT_OPTIONS}
                          intensity={intensity} visible={showHeat} />
 
               {/* Raw GPS readings — on request only, evenly sampled, canvas. */}
@@ -603,7 +641,7 @@ export default function TripMap({
               {showStops && stops.map(st => (
                 <CircleMarker
                   key={`stop-${st.canonical_stop_id}`}
-                  center={[st.latitude, st.longitude]}
+                  center={markerPosition(st, "latitude", "longitude")}
                   radius={4.5}
                   pathOptions={{ ...STOP_STYLE, fillOpacity: anySelected ? 0.45 : 1, opacity: anySelected ? 0.45 : 1 }}
                 >
@@ -615,7 +653,10 @@ export default function TripMap({
                   >
                     <strong>{st.canonical_name}</strong>
                     {!permanentStopIds.has(st.canonical_stop_id) && (
-                      <><br /><span style={{ fontSize: 11, color: "#666" }}>Verified stop · {st.canonical_stop_id}</span></>
+                      <><br /><span style={{ fontSize: 11, color: "#666" }}>
+                        Verified stop · {st.canonical_stop_id}
+                        {st.display_latitude != null && st.route_offset_m > 5 && ` · drawn on the route, ${Math.round(st.route_offset_m)} m from the stop`}
+                      </span></>
                     )}
                   </Tooltip>
                 </CircleMarker>
@@ -624,7 +665,7 @@ export default function TripMap({
               {/* Hotspots: one circle each on the DBSCAN centroid, fill = demand
                   tier, solid outline when a verified stop names it, dashed for
                   road / generic hotspots so they never read as stops. */}
-              {showCluster && labelled.map(({ c, hl, kind, type }) => {
+              {showCluster && labelled.map(({ c, hl, pos, kind, type }) => {
                 const tierColor = DEMAND_COLORS[c.demand_tier] || "#555";
                 const outline = hotspotOutline(kind);
                 const selected = selectedId === c.cluster_id;
@@ -635,7 +676,7 @@ export default function TripMap({
                 return (
                   <CircleMarker
                     key={`hs-${c.cluster_id}`}
-                    center={[c.centroid_lat, c.centroid_lon]}
+                    center={pos}
                     radius={selected ? radius + 3 : radius}
                     pathOptions={{
                       color: selected ? "#ffffff" : "#e5e7eb",
@@ -676,18 +717,22 @@ export default function TripMap({
                       </div>
                       <div className="rs-pop-sub">
                         C-{c.cluster_id} · {(c.cluster_type || "TRUE_STOP").replace("_", " ")} ·{" "}
-                        {c.point_count} readings · {Number(c.avg_velocity_ms ?? 0).toFixed(2)} m/s ·{" "}
-                        {c.centroid_lat.toFixed(5)}, {c.centroid_lon.toFixed(5)}
+                        {c.point_count} readings · {Number(c.avg_velocity_ms ?? 0).toFixed(2)} m/s
+                        <br />Analytical centroid {c.centroid_lat.toFixed(5)}, {c.centroid_lon.toFixed(5)}
+                        {c.display_latitude != null
+                          ? (c.route_offset_m > 3 ? ` · marker drawn on the route ${Math.round(c.route_offset_m)} m away` : "")
+                          : (c.route_offset_m != null ? ` · ${Math.round(c.route_offset_m)} m from the route (drawn at the centroid)` : "")}
                       </div>
                     </Popup>
                   </CircleMarker>
                 );
               })}
 
-              {/* Start / end — single trip only (direction of travel). */}
+              {/* Start / end — single trip only (direction of travel), at the
+                  start / end of the drawn path. */}
               {!dayMode && filteredLogs.length > 0 && (
                 <CircleMarker
-                  center={[filteredLogs[0].lat, filteredLogs[0].lon]}
+                  center={displayPieces.length ? displayPieces[0].piece[0] : [filteredLogs[0].lat, filteredLogs[0].lon]}
                   radius={8}
                   pathOptions={{ color: "#1b5e20", fillColor: "#2e7d32", fillOpacity: 1, weight: 2 }}
                 >
@@ -698,7 +743,9 @@ export default function TripMap({
               )}
               {!dayMode && filteredLogs.length > 1 && (
                 <CircleMarker
-                  center={[filteredLogs[filteredLogs.length - 1].lat, filteredLogs[filteredLogs.length - 1].lon]}
+                  center={displayPieces.length
+                    ? displayPieces[displayPieces.length - 1].piece.at(-1)
+                    : [filteredLogs[filteredLogs.length - 1].lat, filteredLogs[filteredLogs.length - 1].lon]}
                   radius={8}
                   pathOptions={{ color: "#7f0000", fillColor: "#c62828", fillOpacity: 1, weight: 2 }}
                 >
@@ -711,9 +758,13 @@ export default function TripMap({
 
             {/* Compact legend: what the heat measures + what each marker is. */}
             <MapLegend
-              heat={showHeat ? "trip" : null}
+              heat={showHeat ? "route" : null}
+              range={showHeat ? heat : null}
               items={[
-                showTrace && { key: "path", label: dayMode ? "Recorded trip paths" : "Recorded trip path", swatch: LEGEND_SWATCH.path },
+                showTrace && { key: "path", label: displayPieces.length
+                  ? (dayMode ? "Route-constrained trip paths" : "Route-constrained trip path")
+                  : "Recorded GPS path", swatch: LEGEND_SWATCH.path },
+                showDots && { key: "raw", label: "Raw GPS readings (as recorded)", swatch: LEGEND_SWATCH.raw },
                 showCluster && { key: "named", label: "Hotspot named by a verified stop", swatch: LEGEND_SWATCH.named },
                 showCluster && { key: "fallback", label: "Road / unnamed hotspot", swatch: LEGEND_SWATCH.fallback },
                 showStops && { key: "stop", label: "Verified stop", swatch: LEGEND_SWATCH.verified },

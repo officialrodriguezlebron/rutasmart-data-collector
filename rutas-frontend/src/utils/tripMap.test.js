@@ -86,7 +86,7 @@ test("Single Trip / Day map draws the registry, not a hard-coded stop list", () 
 
 test("Single Trip / Day map never snaps GPS or centroids", () => {
   assert.doesNotMatch(tripMap, /snapToRoad\(/);
-  assert.match(tripMap, /center=\{\[c\.centroid_lat, c\.centroid_lon\]\}/);
+  assert.match(tripMap, /markerPosition\(c, "centroid_lat", "centroid_lon"\)/);   // display position, analytical kept
   assert.match(tripMap, /const filteredLogs = logs;/);
 });
 

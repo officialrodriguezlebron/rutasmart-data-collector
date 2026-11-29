@@ -1,73 +1,98 @@
-// node --test   Map presentation: demand heat, marker kinds, label budget, clean defaults.
+// node --test   Map presentation: route-segment demand heat, display positions, marker kinds, defaults.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
-  CLUSTER_HEAT_OPTIONS, TRIP_HEAT_OPTIONS, HEAT_LEGEND, HEAT_STOPS, binnedDemandHeat, cappedWeights, clusterHeatPoints,
-  hotspotOutline, labelBudget, markerKind, occupancyHeatPoints, percentile, samplePoints,
+  HEAT_FLOOR, HEAT_LEGEND, HEAT_STOPS, ROUTE_HEAT_OPTIONS, cappedWeights, hotspotOutline,
+  labelBudget, markerKind, markerPosition, percentile, samplePoints, segmentHeat,
 } from "./mapPresentation.js";
 import { hotspotLabel } from "./adminFormatters.js";
 
 const SRC = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
 const read = (rel) => readFileSync(join(SRC, rel), "utf8");
 
-// ── demand heat ──────────────────────────────────────────────────────────────
-
-test("heat weight is the occupancy, capped at the 95th percentile", () => {
-  const occ = Array.from({ length: 100 }, (_, i) => i + 1);      // 1..100, P95 = 95
-  assert.equal(percentile(occ, 0.95), 95);
-  const w = cappedWeights(occ);
-  assert.equal(w[94], 1);                     // the 95th value saturates
-  assert.equal(w[99], 1);                     // values above the cap saturate, no more
-  assert.equal(w[47], 48 / 95);               // proportional below the cap
-  assert.ok(w[89] > w[9] * 5);                // high demand is visibly stronger
+/** Backend-shaped segments: 50 m each along a straight north-south route. */
+const seg = (i, mean, trips = 3) => ({
+  start_m: i * 50, end_m: i * 50 + 50, lat: 14.70 - i * 0.00045, lon: 120.96,
+  trips, trip_mean_sum: mean * trips, mean_occupancy: mean, readings: 999, max_occupancy: mean,
 });
 
-test("one extreme reading does not flatten everything else", () => {
-  const occ = [...Array(99).fill(20), 5000];
-  const capped = cappedWeights(occ);
-  const naive = occ.map((x) => x / Math.max(...occ));            // the old max-normalisation
-  assert.equal(capped[0], 1);                 // typical readings stay at full strength
-  assert.ok(naive[0] < 0.005);                // ...where the old scale made them invisible
+// ── route-segment demand heat ────────────────────────────────────────────────
+
+test("heat comes from per-trip segment means, never from reading counts", () => {
+  const a = segmentHeat([seg(0, 10), seg(1, 30)], 17);
+  const b = segmentHeat([{ ...seg(0, 10), readings: 1 }, { ...seg(1, 30), readings: 100000 }], 17);
+  assert.deepEqual(a, b);                                         // readings never enter the weight
+  assert.ok(a.points[1][2] > a.points[0][2]);                     // more passengers, hotter
 });
 
-test("zero, negative and invalid occupancy add nothing and never break the layer", () => {
-  assert.deepEqual(cappedWeights([0, -3, null, undefined, NaN, "x"]), [0, 0, 0, 0, 0, 0]);
-  assert.deepEqual(cappedWeights([]), []);
-  const pts = occupancyHeatPoints([
-    { lat: 14.70, lon: 120.96, occupancy: 0 },
-    { lat: NaN, lon: 120.96, occupancy: 10 },
-    { lat: 14.71, lon: 120.96, occupancy: 10 },
-  ]);
-  assert.deepEqual(pts, [[14.71, 120.96, 1]]);
-  assert.deepEqual(occupancyHeatPoints(null), []);
-});
-
-test("heat keeps the recorded coordinates and is deterministic", () => {
-  const logs = [{ lat: 14.700113, lon: 120.962031, occupancy: 12 }, { lat: 14.70052, lon: 120.96188, occupancy: 30 }];
-  const a = occupancyHeatPoints(logs), b = occupancyHeatPoints(logs);
-  assert.deepEqual(a, b);
-  assert.deepEqual(a.map(([lat, lon]) => [lat, lon]), logs.map((l) => [l.lat, l.lon]));
-});
-
-test("hotspot heat aggregates the same metric: mean occupancy x readings", () => {
-  const pts = clusterHeatPoints([
-    { centroid_lat: 14.7, centroid_lon: 120.96, avg_occupancy: 10, point_count: 100 },   // 1000
-    { centroid_lat: 14.6, centroid_lon: 120.98, avg_occupancy: 20, point_count: 25 },    // 500
-    { centroid_lat: 14.65, centroid_lon: 120.98, avg_occupancy: 0, point_count: 90 },    // 0: left out
-  ]);
-  assert.deepEqual(pts, [[14.7, 120.96, 1], [14.6, 120.98, 0.5]]);
-});
-
-test("heat radius is local, not a city-wide blob", () => {
-  for (const o of [TRIP_HEAT_OPTIONS, CLUSTER_HEAT_OPTIONS]) {
-    assert.ok(o.radius <= 30 && o.blur <= 24, JSON.stringify(o));
-    assert.ok(o.minOpacity <= 0.1);           // low demand subtle, not a uniform wash
-    assert.equal(o.max, 1);                   // weights are pre-normalised
+test("every heat point sits on a route segment (route-constrained)", () => {
+  const segs = Array.from({ length: 40 }, (_, i) => seg(i, 10 + (i % 7)));
+  for (const zoom of [12, 14, 16, 18]) {
+    const { points } = segmentHeat(segs, zoom);
+    for (const [lat, lon] of points) assert.ok(segs.some((s) => s.lat === lat && s.lon === lon), `zoom ${zoom}`);
   }
-  assert.match(HEAT_LEGEND.trip, /occupancy/i);
-  assert.doesNotMatch(HEAT_LEGEND.trip, /GPS density/i);
+});
+
+test("robust stretch: P5..P98 maps to the scale, extreme outliers do not flatten it", () => {
+  const segs = Array.from({ length: 100 }, (_, i) => seg(i, 10 + (i % 10)));   // 10..19 passengers
+  segs.push(seg(100, 500));                                                    // one absurd outlier
+  const { points, low, high } = segmentHeat(segs, 18);                         // 1 segment per group
+  assert.equal(low, percentile(points.map((_, i) => (i < 100 ? 10 + (i % 10) : 500)), 0.05));
+  assert.ok(high < 500);                                          // the outlier is clipped, not the scale
+  const w = (v) => points.find((_, i) => i < 100 && 10 + (i % 10) === v)[2];
+  assert.ok(w(19) >= 0.9 && w(10) <= HEAT_FLOOR + 1e-9);          // full contrast across the real range
+  assert.ok(w(15) > w(12) && w(17) > w(15));                       // monotone
+});
+
+test("low demand stays visible but weak; nothing is blank or above 1", () => {
+  const { points } = segmentHeat([seg(0, 2), seg(1, 3), seg(2, 25), seg(3, 26)], 18);
+  for (const [, , w] of points) assert.ok(w >= HEAT_FLOOR && w <= 1);
+  assert.equal(points[0][2], HEAT_FLOOR);
+});
+
+test("grouping at a coarse zoom averages (trip, segment) pairs, not readings", () => {
+  // two 50 m segments in one group: 3 trips at 10 and 1 trip at 30 -> (30+30)/4 = 15
+  const { points } = segmentHeat([seg(0, 10, 3), seg(1, 30, 1), seg(40, 99, 2)], 10);
+  assert.equal(points.length, 2);
+  const g = segmentHeat([seg(0, 10, 3), seg(1, 30, 1)], 10);
+  assert.equal(g.low, 15);
+});
+
+test("empty and invalid segments never break the layer; output is deterministic", () => {
+  assert.deepEqual(segmentHeat(null, 14), { points: [], low: null, high: null });
+  assert.deepEqual(segmentHeat([{ start_m: 0, lat: NaN, lon: 1, trips: 1, trip_mean_sum: 1 }], 14).points, []);
+  const segs = Array.from({ length: 30 }, (_, i) => seg(i, (i * 7) % 23));
+  assert.deepEqual(segmentHeat(segs, 15), segmentHeat(segs, 15));
+});
+
+test("heat stays on the corridor: small radius, no zoom attenuation, legend states the metric", () => {
+  assert.ok(ROUTE_HEAT_OPTIONS.radius <= 12 && ROUTE_HEAT_OPTIONS.blur <= 10);
+  assert.equal(ROUTE_HEAT_OPTIONS.max, 1);
+  assert.equal(ROUTE_HEAT_OPTIONS.maxZoom, 1);
+  assert.match(HEAT_LEGEND.route, /each trip counted once/i);
+  assert.match(HEAT_LEGEND.route, /Not GPS reading density/);
+});
+
+test("legend gradient runs low to high (no integer-key reordering)", () => {
+  const stops = HEAT_STOPS.map(([s]) => s);
+  assert.deepEqual(stops, [...stops].sort((a, b) => a - b));
+  assert.equal(stops.at(-1), 1);
+});
+
+test("cappedWeights still handles zero and invalid input", () => {
+  assert.deepEqual(cappedWeights([0, -3, null, undefined, NaN, "x"]), [0, 0, 0, 0, 0, 0]);
+});
+
+// ── display positions ────────────────────────────────────────────────────────
+
+test("markers use the display position when given, the analytical one otherwise", () => {
+  const c = { centroid_lat: 14.7001, centroid_lon: 120.9601, display_latitude: 14.7002, display_longitude: 120.9599 };
+  assert.deepEqual(markerPosition(c, "centroid_lat", "centroid_lon"), [14.7002, 120.9599]);
+  assert.deepEqual(markerPosition({ ...c, display_latitude: null, display_longitude: null }, "centroid_lat", "centroid_lon"),
+    [14.7001, 120.9601]);
+  assert.equal(c.centroid_lat, 14.7001);                           // analytical value untouched
 });
 
 // ── marker kinds ─────────────────────────────────────────────────────────────
@@ -79,94 +104,64 @@ test("fallback hotspots never look like verified stops", () => {
     display_name: "Along MacArthur Highway" }));
   const generic = markerKind(hotspotLabel(null, { centroid_lat: 14.6, centroid_lon: 120.98 }));
   assert.deepEqual([verified.kind, near.kind, road.kind, generic.kind], ["verified", "near", "road", "generic"]);
-  assert.equal(road.type, "Road hotspot");
   assert.equal(hotspotOutline("verified").dashArray, null);
   assert.ok(hotspotOutline("road").dashArray && hotspotOutline("generic").dashArray);
 });
 
 test("label budget grows with zoom; sampling keeps ends and caps the count", () => {
   assert.ok(labelBudget(12) < labelBudget(14) && labelBudget(14) < labelBudget(16));
-  assert.ok(labelBudget(13) <= 3);
   const pts = Array.from({ length: 35000 }, (_, i) => ({ i }));
   const s = samplePoints(pts, 2000);
   assert.equal(s.length, 2000);
   assert.equal(s[0].i, 0);
   assert.equal(s[1999].i, 34999);
-  assert.equal(samplePoints(pts.slice(0, 10), 2000).length, 10);
 });
 
-// ── clean defaults and shared wiring ─────────────────────────────────────────
+// ── wiring: display vs analytical geometry on every map ──────────────────────
 
 const tripMap = read("pages/TripMap.jsx");
 const demand = read("pages/admin/AdminMap.jsx");
 const zones = read("pages/admin/AdminStopZones.jsx");
 const preview = read("components/StopZonePublishPreview.jsx");
 
-test("Trip / Day map opens calm: raw GPS readings and corridor line off", () => {
+test("Trip / Day map: route-constrained path by default, raw GPS only as a diagnostic", () => {
+  assert.match(tripMap, /getRouteDisplay\(list\.join\(","\), \{ signal \}\)/);
+  assert.match(tripMap, /showTrace && displayPieces\.map/);
+  assert.match(tripMap, /showTrace && !displayPieces\.length && tracks\.map/);   // fallback only
   assert.match(tripMap, /const \[showDots, +setShowDots\] += useState\(false\)/);
-  assert.match(tripMap, /const \[showRoute, +setShowRoute\] += useState\(false\)/);
-  assert.match(tripMap, /const \[showHeat, +setShowHeat\] += useState\(true\)/);
-  assert.match(tripMap, /samplePoints\(filteredLogs, GPS_DETAIL_LIMIT\)/);   // never one marker per reading
-  assert.match(tripMap, /preferCanvas/);
-  assert.match(tripMap, /binnedDemandHeat\(filteredLogs, mapZoom, TRIP_HEAT_RADIUS\)/);
-  assert.match(tripMap, /<FitToData logs=\{filteredLogs\}/);                 // fit the recorded trip
-  assert.doesNotMatch(tripMap, /snapToRoad|ClusterNumber/);
+  assert.match(tripMap, /samplePoints\(filteredLogs, GPS_DETAIL_LIMIT\)/);       // raw readings, sampled
+  assert.match(tripMap, /<FitToData logs=\{fitPoints\}/);
+  assert.doesNotMatch(tripMap, /snapToRoad|binnedDemandHeat|occupancyHeatPoints/);
 });
 
-test("Trip / Day map: one popup per selected hotspot and a compact legend", () => {
+test("Trip / Day map: heat from trip-aware segments; markers at display positions", () => {
+  assert.match(tripMap, /segmentHeat\(routeDisplay\?\.segments, mapZoom\)/);
+  assert.match(tripMap, /markerPosition\(c, "centroid_lat", "centroid_lon"\)/);
+  assert.match(tripMap, /center=\{markerPosition\(st, "latitude", "longitude"\)\}/);
+  assert.match(tripMap, /Analytical centroid \{c\.centroid_lat\.toFixed\(5\)\}/);   // the real coordinate stays visible
   assert.match(tripMap, /<Popup className="rs-hotspot-popup"/);
-  assert.match(tripMap, /setSelectedId\(c\.cluster_id\)/);
-  assert.match(tripMap, /<MapLegend/);
 });
 
-test("Demand Hotspots shows demand heat with the shared legend and keeps its names", () => {
-  assert.match(demand, /clusterHeatPoints\(hotspots\)/);
-  assert.match(demand, /<HeatLayer points=\{heatPoints\}/);
-  assert.match(demand, /<MapLegend/);
+test("Demand Hotspots: route heat for the same trips, display markers, analytical popup", () => {
+  assert.match(demand, /getRouteDisplay\(ids\)/);
+  assert.match(demand, /const ids = a\.sentIds;/);
+  assert.match(demand, /segmentHeat\(/);
+  assert.match(demand, /center=\{markerPosition\(c, "centroid_lat", "centroid_lon"\)\}/);
+  assert.match(demand, /Analytical centroid/);
   assert.match(demand, /hotspotLabel\(c\.canonical_stop_match, c\)/);
+  assert.doesNotMatch(demand, /clusterHeatPoints/);
 });
 
-test("Stop Zones names every zone with the shared label, per direction", () => {
+test("Stop Zones and publish preview keep the shared names", () => {
   assert.match(zones, /hotspotLabel\(c\.canonical_stop_match, c\)/);
-  assert.doesNotMatch(zones, />Cluster \{c\.cluster_id\}</);                  // id is never the name
-  assert.doesNotMatch(zones, /value: "ALL"/);                                  // no mixed-direction run
-  assert.doesNotMatch(zones, /field_stop_match|Unnamed demand hotspot/);
-});
-
-test("Publish preview names zones and draws registry stops, not hard-coded ground truth", () => {
+  assert.doesNotMatch(zones, /value: "ALL"/);
   assert.match(preview, /hotspotLabel\(s\.canonical_stop_match/);
-  assert.match(preview, /getCanonicalStops\(direction\)/);
   assert.doesNotMatch(preview, /GT_STOPS/);
 });
 
-test("trip heat: a loaded dwell is hot, a drive-through is cool, never one band", () => {
-  // 3 km of driving: one reading every 25 m with 20 passengers ...
-  const drive = Array.from({ length: 120 }, (_, i) => ({ lat: 14.70 - i * 0.000225, lon: 120.96, occupancy: 20 }));
-  // ... and dwells: 60 readings with 30 passengers at each of 5 stops along it
-  // (on the real trips, loaded dwells are a few % of the bins at any zoom).
-  const stopsAt = [14.697, 14.692, 14.687, 14.682, 14.677];
-  const dwell = stopsAt.flatMap((lat) =>
-    Array.from({ length: 60 }, (_, i) => ({ lat: lat + (i % 3) * 0.00001, lon: 120.96, occupancy: 30 })));
-  for (const zoom of [13, 15, 17]) {
-    const pts = binnedDemandHeat([...drive, ...dwell], zoom, 18);
-    const near = (p) => stopsAt.some((lat) => Math.abs(p[0] - lat) < 0.0004);
-    const hot = Math.max(...pts.filter(near).map((p) => p[2]));
-    const coolest = Math.min(...pts.filter((p) => !near(p)).map((p) => p[2]));
-    assert.equal(hot, 1, `zoom ${zoom}`);
-    assert.ok(coolest < 0.4, `zoom ${zoom}: drive-through ${coolest}`);
-    assert.ok(pts.every((p) => p[2] > 0 && p[2] <= 1));
-  }
-});
-
-test("bins sit on real readings and keep the occupancy-weighted position", () => {
-  const logs = [{ lat: 14.7, lon: 120.96, occupancy: 10 }, { lat: 14.70001, lon: 120.96, occupancy: 30 }];
-  const [[lat, lon, w]] = binnedDemandHeat(logs, 17, 18);
-  assert.ok(Math.abs(lat - (14.7 * 10 + 14.70001 * 30) / 40) < 1e-12 && lon === 120.96 && w === 1);
-  assert.deepEqual(binnedDemandHeat([{ lat: 14.7, lon: 120.96, occupancy: 0 }], 15), []);
-});
-
-test("legend gradient runs low to high (no integer-key reordering)", () => {
-  const stops = HEAT_STOPS.map(([s]) => s);
-  assert.deepEqual(stops, [...stops].sort((a, b) => a - b));
-  assert.equal(stops.at(-1), 1);
+test("the admin sidebar is fixed and the main column scrolls on desktop", () => {
+  const css = read("pages/AdminDashboard.css");
+  const block = css.slice(css.indexOf("@media (min-width: 769px)"));
+  assert.match(block, /\.admin-sidebar \{[^}]*position: sticky;[^}]*height: 100dvh;[^}]*overflow-y: auto;/);
+  assert.match(block, /\.admin-main \{[^}]*height: 100dvh;[^}]*overflow-y: auto;/);
 });

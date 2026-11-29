@@ -60,6 +60,12 @@ class CanonicalStopOut(BaseModel):
     direction:         str            # BOTH | MALANDAY-RECTO | RECTO-MALANDAY
     latitude:          float
     longitude:         float
+    # DISPLAY position on the requested direction's route (route_display.py),
+    # set only when a direction is given and the stop is within 100 m of it.
+    # latitude/longitude above stay the verified coordinate.
+    display_latitude:  Optional[float] = None
+    display_longitude: Optional[float] = None
+    route_offset_m:    Optional[float] = None
 
 
 class StopClusterOut(BaseModel):
@@ -80,6 +86,16 @@ class StopClusterOut(BaseModel):
     # Optional hotspot label from the verified canonical stops. Defaults to
     # None; when set it never changes any field above.
     canonical_stop_match: Optional[CanonicalStopMatchOut] = None
+
+    # DISPLAY position only (app/analytics/route_display.py): the centroid
+    # projected onto the selection's direction route, for drawing the marker
+    # on the road. centroid_lat/centroid_lon above remain the analytical
+    # DBSCAN centroid. None when the direction is mixed or the centroid is
+    # more than 50 m from the route (then the centroid itself is drawn);
+    # route_offset_m is the centroid's distance from the route.
+    display_latitude:  Optional[float] = None
+    display_longitude: Optional[float] = None
+    route_offset_m:    Optional[float] = None
 
 
 class DBSCANResult(BaseModel):
