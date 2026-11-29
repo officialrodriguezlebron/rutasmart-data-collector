@@ -1,13 +1,13 @@
 import { useState, useEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
-import { MapContainer, TileLayer, CircleMarker, Polyline, Popup, Tooltip, useMap } from "react-leaflet";
+import { MapContainer, TileLayer, CircleMarker, Polyline, Popup, Tooltip, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../../config/basemap";
-import { getStopZoneRecommendations } from "../../services/api";
+import { getRouteDisplay, getStopZoneRecommendations } from "../../services/api";
 import { CORRIDOR, RETURN_CORRIDOR } from "../../data/corridor";
 import { DEMAND_COLOR, hotspotLabel, HOTSPOT_LABEL_TONE } from "../../utils/adminFormatters";
-import { CLUSTER_HEAT_OPTIONS, LEGEND_SWATCH, clusterHeatPoints, hotspotOutline, markerKind } from "../../utils/mapPresentation";
+import { LEGEND_SWATCH, ROUTE_HEAT_OPTIONS, hotspotOutline, markerKind, markerPosition, segmentHeat } from "../../utils/mapPresentation";
 import HeatLayer from "../../components/map/HeatLayer";
 import MapLegend from "../../components/map/MapLegend";
 import {
@@ -107,6 +107,12 @@ function BoundsFitter({ zones }) {
   return null;
 }
 
+// ── Report zoom so the route heat regroups at the right scale ──────────────────
+function ZoomWatcher({ onZoom }) {
+  const map = useMapEvents({ zoomend: () => onZoom(map.getZoom()) });
+  return null;
+}
+
 // ── Fly-to a zone on list-row click ───────────────────────────────────────────
 function FlyToController({ target }) {
   const map = useMap();
@@ -134,6 +140,10 @@ export default function AdminMap() {
   const [showCorridor, setShowCorridor] = useState(true);
   /** The hotspot whose popup is open; the others dim while it is. */
   const [selectedId, setSelectedId] = useState(null);
+  /** Trip-aware demand segments for exactly the trips the hotspots come
+      from (GET /analytics/route-display), keyed by that trip list. */
+  const [route, setRoute] = useState({ ids: null, data: null });
+  const [mapZoom, setMapZoom] = useState(13);
 
   // Corridor figures, per GPS log record.
   const a = useCorridorAnalytics({ direction, range: "ALL" });
@@ -204,9 +214,20 @@ export default function AdminMap() {
   const hotspots = useMemo(() => (a.dbscan?.clusters ?? []).filter(
     c => c.centroid_lat != null && c.centroid_lon != null
   ), [a.dbscan]);
-  /** Demand heat per hotspot: passenger-observations (mean occupancy ×
-      readings), capped at the 95th percentile. Visual only. */
-  const heatPoints = useMemo(() => clusterHeatPoints(hotspots), [hotspots]);
+  /** Demand heat on the route: each trip's mean occupancy once per 50 m,
+      averaged over trips — not GPS reading density. Visual only. */
+  useEffect(() => {
+    const ids = a.sentIds;
+    if (!ids) return undefined;
+    let cancelled = false;
+    getRouteDisplay(ids)
+      .then(r => { if (!cancelled) setRoute({ ids, data: r.data }); })
+      .catch(() => { if (!cancelled) setRoute({ ids, data: null }); });
+    return () => { cancelled = true; };
+  }, [a.sentIds]);
+  const heat = useMemo(
+    () => segmentHeat(route.ids === a.sentIds ? route.data?.segments : null, mapZoom),
+    [route, a.sentIds, mapZoom]);
 
   /**
    * Severity order, so the five rows shown by default are the five worth
@@ -332,13 +353,14 @@ export default function AdminMap() {
                 >
                   <TileLayer url={TILE_URL} attribution={TILE_ATTRIBUTION} maxZoom={TILE_MAX_ZOOM} />
                   <BoundsFitter zones={hotspots} />
+                  <ZoomWatcher onZoom={setMapZoom} />
                   <FlyToController target={flyTarget} />
 
                   {showCorridor && (
                     <Polyline positions={corridorPath} pathOptions={{ color: corridorColor, opacity: selectedId != null ? 0.25 : 0.5, weight: 2.5 }} />
                   )}
 
-                  <HeatLayer points={heatPoints} options={CLUSTER_HEAT_OPTIONS} visible={showHeat} />
+                  <HeatLayer points={heat.points} options={ROUTE_HEAT_OPTIONS} visible={showHeat} />
 
                   {/* Detected hotspots: filled circles, coloured by demand
                       tier. Radius carries point count so a busier hotspot
@@ -357,7 +379,9 @@ export default function AdminMap() {
                     return (
                     <CircleMarker
                       key={`hs-${c.cluster_id}`}
-                      center={[c.centroid_lat, c.centroid_lon]}
+                      /* DISPLAY position: on the route when the backend
+                         projected it (<= 50 m); else the centroid itself. */
+                      center={markerPosition(c, "centroid_lat", "centroid_lon")}
                       radius={selected ? 11 : 8}
                       /* pathOptions (not loose props): react-leaflet updates
                          only these after creation, so selection restyles. */
@@ -394,6 +418,12 @@ export default function AdminMap() {
                             {c.avg_occupancy != null && ` Mean occupancy ${Number(c.avg_occupancy).toFixed(1)}.`}
                             {c.peak_period && ` Busiest period ${c.peak_period}.`}
                             {c.point_count != null && ` ${c.point_count.toLocaleString()} recorded observations.`}
+                          </div>
+                          <div style={{ fontSize: 10.5, color: "rgba(255,255,255,0.5)", marginTop: 6 }}>
+                            Analytical centroid {Number(c.centroid_lat).toFixed(5)}, {Number(c.centroid_lon).toFixed(5)}
+                            {c.display_latitude != null
+                              ? (c.route_offset_m > 3 ? ` · marker drawn on the route ${Math.round(c.route_offset_m)} m away` : "")
+                              : (c.route_offset_m != null ? ` · ${Math.round(c.route_offset_m)} m from the route` : "")}
                           </div>
                           {/* How the name was decided. Verified canonical
                               stops are a separate dataset from the published
@@ -452,7 +482,8 @@ export default function AdminMap() {
                   </p>
                   <MapLegend
                     className="rs-maplegend--inline"
-                    heat={showHeat ? "cluster" : null}
+                    heat={showHeat ? "route" : null}
+                    range={showHeat ? heat : null}
                     items={[
                       { key: "named", label: "Hotspot named by a verified stop (solid outline)", swatch: LEGEND_SWATCH.named },
                       { key: "fallback", label: "Road / unnamed hotspot (dashed outline)", swatch: LEGEND_SWATCH.fallback },

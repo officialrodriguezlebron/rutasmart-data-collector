@@ -137,8 +137,8 @@ test("demand-tier colours are unchanged and still drive the marker fill", () => 
   assert.match(page, /fillColor: DEMAND_COLOR\[c\.demand_tier\]/);
 });
 
-test("markers sit on the DBSCAN centroid, never on a stop coordinate", () => {
-  assert.match(page, /center=\{\[c\.centroid_lat, c\.centroid_lon\]\}/);
+test("markers sit at the centroid's route display position, never on a stop coordinate", () => {
+  assert.match(page, /center=\{markerPosition\(c, "centroid_lat", "centroid_lon"\)\}/);
   assert.doesNotMatch(page, /canonical_stop_match[^\n]*\b(latitude|longitude)\b/);
 });
 

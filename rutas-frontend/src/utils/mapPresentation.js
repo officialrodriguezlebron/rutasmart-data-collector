@@ -6,35 +6,30 @@
  *
  * Demand intensity
  * ----------------
- * The metric is OCCUPANCY: passengers on board at each GPS reading, the same
- * quantity the load factor (occupancy / official capacity) and the demand
- * tiers are computed from. A heat cell therefore accumulates passengers x
- * readings at that place: where loaded jeepneys were recorded, and for how
- * long. It is not raw GPS density (an empty jeep idling adds nothing).
+ * The heat is drawn from the backend's trip-aware route segments
+ * (GET /analytics/route-display, app/analytics/route_display.py):
  *
- * Normalisation (visual only, stored values untouched):
- *   w = min(1, occupancy / P95(occupancy))    0 when occupancy <= 0 or invalid
- * P95 rather than the maximum, so a few extreme readings cannot flatten every
- * other place to the same faint colour. Deterministic: same input, same output.
+ *   per trip, per 50 m of ITS direction's route: mean occupancy of that trip's
+ *   readings there (one value per trip, however many readings it logged);
+ *   per segment: those per-trip means, summed with the number of trips.
  *
- * Trip heat is aggregated before drawing (binnedDemandHeat): GPS readings
- * arrive every 2-3 s, so drawn one by one they overlap at any zoom below
- * street level and the whole route saturates into one red band. Readings are
- * summed per bin of about one heat radius on the ground at the current zoom,
- * each bin sits at the occupancy-weighted mean position of its own readings
- * (real coordinates, no grid corners), bins are capped at the 98th
- * percentile (TRIP_BIN_PERCENTILE) and mapped linearly. Linear, not a square
- * root: adjacent bins overlap on screen and leaflet.heat composites the
- * overlap, which already lifts low-demand stretches into a visible cool tone;
- * a square root on top turned the whole route warm. 98th, not 95th: at street zoom most bins hold a
- * single drive-through reading, and on the real fixture trips a P95 cap fell
- * among those and turned 44-63% of bins warm; P98 keeps 2-24% of bins hot and
- * 41-98% cool at every zoom from 12 to 17.
- * A stretch driven through reads cool; a place where loaded jeeps dwelt
- * reads hot.
+ * Occupancy (passengers on board) is the quantity the load factor and the
+ * demand tiers are built from. The previous heat summed occupancy over every
+ * GPS reading, so it measured how many readings were taken at a place (dwell
+ * time and logging frequency): on the real fixture that sum correlated 1.00
+ * with the reading count. The segment value does not depend on it (|r| < 0.05).
+ *
+ * Heat points sit on the route itself (segment midpoints on the direction's
+ * polyline), so the heat follows the jeepney corridor instead of spreading
+ * as circles over blocks and parallel roads.
+ *
+ * Visual scale (stored values untouched): segments are grouped to about one
+ * heat radius on the ground at the current zoom; a group's value is the mean
+ * over its (trip, segment) pairs; weights stretch P5..P98 of the groups
+ * linearly (robust to outliers at both ends), with a small floor so a
+ * low-demand stretch stays visible but faint. Deterministic.
  */
 export const HEAT_PERCENTILE = 0.95;
-export const TRIP_BIN_PERCENTILE = 0.98;
 
 /** Value at quantile q (0..1) of finite numbers, nearest-rank; null when empty. */
 export function percentile(values, q) {
@@ -55,53 +50,13 @@ export function cappedWeights(values, q = HEAT_PERCENTILE) {
   });
 }
 
-/** [[lat, lon, weight]] from GPS logs, weight = capped occupancy. Points with
- *  no passengers or an invalid coordinate are left out (they add no demand). */
-export function occupancyHeatPoints(logs) {
-  const valid = (logs || []).filter((l) => Number.isFinite(l?.lat) && Number.isFinite(l?.lon));
-  const w = cappedWeights(valid.map((l) => l.occupancy));
-  const out = [];
-  valid.forEach((l, i) => { if (w[i] > 0) out.push([l.lat, l.lon, w[i]]); });
-  return out;
-}
 
 /** Ground metres per screen pixel (Web Mercator) at `zoom` and latitude. */
 export function metersPerPixel(zoom, lat = 14.65) {
   return (156543.03392 * Math.cos((lat * Math.PI) / 180)) / Math.pow(2, zoom);
 }
 
-/**
- * [[lat, lon, weight]] for the trip heat at `zoom`: occupancy summed per bin of
- * ~radiusPx on the ground (15-400 m), weight = min(1, sum / P98(sums)).
- */
-export function binnedDemandHeat(logs, zoom, radiusPx = 18) {
-  const binM = Math.min(400, Math.max(15, radiusPx * metersPerPixel(zoom)));
-  const dLat = binM / 111320;
-  const dLon = binM / (111320 * Math.cos((14.65 * Math.PI) / 180));
-  const bins = new Map();
-  for (const l of logs || []) {
-    const occ = Number(l?.occupancy);
-    if (!Number.isFinite(l?.lat) || !Number.isFinite(l?.lon) || !Number.isFinite(occ) || occ <= 0) continue;
-    const key = `${Math.floor(l.lat / dLat)}:${Math.floor(l.lon / dLon)}`;
-    const b = bins.get(key) || { s: 0, la: 0, lo: 0 };
-    b.s += occ; b.la += l.lat * occ; b.lo += l.lon * occ;
-    bins.set(key, b);
-  }
-  const list = [...bins.values()];
-  const w = cappedWeights(list.map((b) => b.s), TRIP_BIN_PERCENTILE);
-  return list.map((b, i) => [b.la / b.s, b.lo / b.s, w[i]]).filter((p) => p[2] > 0);
-}
 
-/** [[lat, lon, weight]] from clusters, weight = capped passenger-observations
- *  (mean occupancy x readings in the cluster, i.e. the sum of occupancy over
- *  its member readings): the same metric as the GPS heat, aggregated. */
-export function clusterHeatPoints(clusters) {
-  const valid = (clusters || []).filter((c) => Number.isFinite(c?.centroid_lat) && Number.isFinite(c?.centroid_lon));
-  const w = cappedWeights(valid.map((c) => Number(c.avg_occupancy) * Number(c.point_count)));
-  const out = [];
-  valid.forEach((c, i) => { if (w[i] > 0) out.push([c.centroid_lat, c.centroid_lon, w[i]]); });
-  return out;
-}
 
 /* Sequential scale: transparent-cool for low, warm and saturated for high, so
  * the strongest places read first. Matches the app's demand palette ends. */
@@ -120,23 +75,56 @@ export const HEAT_GRADIENT = {
 export const HEAT_STOPS = Object.entries(HEAT_GRADIENT)
   .map(([k, c]) => [Number(k), c]).sort((a, b) => a[0] - b[0]);
 
-/* leaflet.heat options. Pixel radius is fixed, so the ground footprint
- * shrinks as you zoom in (~330 m at the route overview, ~40 m at stop level);
- * the trip heat is re-binned at the same scale on every zoom. maxZoom 1
- * switches off the built-in zoom attenuation of leaflet.heat: the weights are
- * already normalised, so the strongest place saturates at every zoom. */
-export const TRIP_HEAT_RADIUS = 18;
-export const TRIP_HEAT_OPTIONS = { radius: TRIP_HEAT_RADIUS, blur: 15, maxZoom: 1, max: 1, minOpacity: 0.05, gradient: HEAT_GRADIENT };
-// Hotspots along a corridor sit a few hundred metres apart, so the per-hotspot
-// heat is linear and tighter than the trip heat: overlapping halos already
-// add up, and a larger radius or a square root turned the corridor red.
-export const CLUSTER_HEAT_OPTIONS = { radius: 18, blur: 14, maxZoom: 1, max: 1, minOpacity: 0.05, gradient: HEAT_GRADIENT };
+/* leaflet.heat options for route-segment heat. Points sit ON the route every
+ * group length, so a small radius keeps the heat on the corridor rather than
+ * over adjacent blocks and parallel roads. maxZoom 1 switches off the
+ * built-in zoom attenuation: weights are already normalised. */
+export const ROUTE_HEAT_RADIUS = 11;
+export const ROUTE_HEAT_OPTIONS = { radius: ROUTE_HEAT_RADIUS, blur: 9, maxZoom: 1, max: 1, minOpacity: 0.04, gradient: HEAT_GRADIENT };
+export const HEAT_FLOOR = 0.08;
+
+/**
+ * Heat points from route segments at `zoom`.
+ * Returns { points: [[lat, lon, w]], low, high } where low/high are the
+ * passenger values at the ends of the colour scale (for the legend).
+ */
+export function segmentHeat(segments, zoom, radiusPx = ROUTE_HEAT_RADIUS) {
+  const valid = (segments || []).filter((s) =>
+    Number.isFinite(s?.lat) && Number.isFinite(s?.lon) && s.trips > 0 && Number.isFinite(s.trip_mean_sum));
+  if (!valid.length) return { points: [], low: null, high: null };
+  const len = Math.min(400, Math.max(50, radiusPx * metersPerPixel(zoom)));
+  const groups = new Map();
+  for (const s of valid) {
+    const k = Math.floor(s.start_m / len);
+    const g = groups.get(k) || { sum: 0, trips: 0, members: [] };
+    g.sum += s.trip_mean_sum; g.trips += s.trips; g.members.push(s);
+    groups.set(k, g);
+  }
+  const list = [...groups.entries()].sort((a, b) => a[0] - b[0]).map(([, g]) => {
+    const mid = g.members.slice().sort((x, y) => x.start_m - y.start_m)[Math.floor(g.members.length / 2)];
+    return { lat: mid.lat, lon: mid.lon, value: g.sum / g.trips };
+  });
+  const vals = list.map((g) => g.value);
+  const low = percentile(vals, 0.05), high = percentile(vals, 0.98);
+  const span = high - low;
+  const points = list.map((g) => {
+    const t = span > 0 ? Math.min(1, Math.max(0, (g.value - low) / span)) : 1;
+    return [g.lat, g.lon, Math.max(HEAT_FLOOR, t)];
+  });
+  return { points, low, high };
+}
+
+/** The coordinate a marker is DRAWN at: the backend's route display position
+ *  when it has one, otherwise the analytical coordinate itself. */
+export function markerPosition(obj, latKey, lonKey) {
+  const d = [obj?.display_latitude, obj?.display_longitude];
+  return Number.isFinite(d[0]) && Number.isFinite(d[1]) ? d : [obj?.[latKey], obj?.[lonKey]];
+}
 
 export const HEAT_LEGEND = {
   title: "Demand intensity",
-  trip: "Passengers on board where they were recorded: occupancy summed over the GPS readings at each place (scaled to the 98th percentile).",
-  cluster: "Passenger-observations per hotspot (mean occupancy × readings, scaled to the 95th percentile).",
-};
+  route: "Passengers on board along the route: each trip counted once per 50 m (its mean occupancy there), averaged over trips. Not GPS reading density.",
+}
 
 /* ── what a marker IS ─────────────────────────────────────────────────────── */
 
@@ -185,4 +173,5 @@ export const LEGEND_SWATCH = {
   named:    { background: "transparent", border: "2px solid #e5e7eb" },
   fallback: { background: "transparent", border: "1.5px dashed #9ca3af" },
   corridor: { width: 18, height: 0, borderTop: "2px solid #42a5f5", borderRadius: 0, opacity: 0.6 },
+  raw:      { background: "#2e7d32", width: 6, height: 6 },
 };

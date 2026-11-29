@@ -70,6 +70,7 @@ from app.analytics.schemas import (
     CanonicalStopMatchOut,
     CanonicalStopOut,
 )
+from app.analytics import route_display as _rd
 from app.analytics.canonical_stop_match import (
     CANDIDATES as _CANDIDATES,
     name_clusters as _name_clusters,
@@ -171,6 +172,11 @@ def _attach_canonical_names(clusters_out, raw_clusters, direction):
     matches = _name_clusters(raw_clusters, direction)
     for out, m in zip(clusters_out, matches):
         out.canonical_stop_match = CanonicalStopMatchOut(**m.to_dict())
+        # Display-only marker position on the direction's route; the
+        # analytical centroid fields are not touched.
+        pos = _rd.display_position(out.centroid_lat, out.centroid_lon, direction, _rd.HOTSPOT_SNAP_M)
+        if pos is not None:
+            out.display_latitude, out.display_longitude, out.route_offset_m = pos
     return clusters_out
 
 
@@ -204,9 +210,62 @@ def get_canonical_stops(
     uses: VERIFIED, accepted source, valid coordinate, not excluded, same-place
     duplicates collapsed). Lets the trip and day maps draw the registry instead
     of a separate hard-coded list. Read-only; no database access."""
-    return [CanonicalStopOut(canonical_stop_id=s.canonical_stop_id, canonical_name=s.canonical_name,
-                             direction=s.direction, latitude=s.latitude, longitude=s.longitude)
-            for s in _CANDIDATES if s.serves(direction)]
+    out = []
+    for s in _CANDIDATES:
+        if not s.serves(direction):
+            continue
+        pos = _rd.display_position(s.latitude, s.longitude, direction, _rd.STOP_SNAP_M)
+        d_lat, d_lon, off = pos if pos is not None else (None, None, None)
+        out.append(CanonicalStopOut(canonical_stop_id=s.canonical_stop_id, canonical_name=s.canonical_name,
+                                    direction=s.direction, latitude=s.latitude, longitude=s.longitude,
+                                    display_latitude=d_lat, display_longitude=d_lon, route_offset_m=off))
+    return out
+
+
+# ── Route-constrained display geometry + trip-aware demand ───────────────────
+@router.get("/route-display")
+@limiter.limit(HEAVY_ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+@cached_analytics("route-display", merged_version)
+def get_route_display(
+    request: Request,
+    trip_ids: str = Query(..., description="Comma-separated trip IDs (one direction)"),
+    db: Session = Depends(get_db),
+):
+    """DISPLAY geometry for the trip / day / hotspot maps (route_display.py).
+
+    Per trip: the route-constrained path (pieces of the direction's route
+    polyline; breaks where readings are off-route or a GPS gap occurs) and QA
+    figures on how far the display moved readings. Plus trip-aware demand
+    segments: each trip's mean occupancy once per 50 m of route. Raw GPS logs,
+    clusters and every stored value are read only; nothing is written."""
+    ids = [t.strip() for t in trip_ids.split(",") if t.strip()]
+    trips = {t.trip_id: t for t in db.query(Trip).filter(
+        Trip.trip_id.in_(ids), Trip.status == TripStatusEnum.COMPLETED)}
+    found = [t for t in ids if t in trips]
+    if not found:
+        raise HTTPException(status_code=404, detail="No completed trips found for the specified IDs.")
+    direction = _resolve_direction(trips[t].direction for t in found)
+    if direction not in _rd.ROUTES:
+        raise HTTPException(status_code=422, detail="Route display needs trips of ONE direction.")
+    points = _fetch_points_bulk(found, db)
+    tracks, out_trips = {}, []
+    for tid in found:
+        pts = points.get(tid, [])
+        matches = _rd.match_track(pts, direction)
+        tracks[tid] = (pts, matches)
+        out_trips.append({"trip_id": tid,
+                          "pieces": _rd.display_pieces(matches, direction),
+                          "projection": _rd.projection_stats(matches)})
+    from collections import Counter
+    cap = Counter(trips[t].official_capacity or 26 for t in found).most_common(1)[0][0]
+    return {
+        "direction": direction,
+        "official_capacity": cap,
+        "segment_m": _rd.SEGMENT_M,
+        "trips": out_trips,
+        "segments": _rd.demand_segments(tracks, direction),
+        "metric": "mean occupancy per trip per route segment, averaged over trips (POOR readings excluded)",
+    }
 
 
 # ── Merged multi-trip run-all ─────────────────────────────────────────────

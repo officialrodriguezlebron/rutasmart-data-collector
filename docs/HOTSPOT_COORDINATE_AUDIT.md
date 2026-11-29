@@ -660,3 +660,68 @@ Without this, readings every 2–3 s overlapped into a single saturated band.
 - the page is per direction (no merged "Both directions" run);
 - the publish-preview maps name zones the same way and draw the registry stops instead of the hard-coded evaluation list.
 
+
+## 14. Route-constrained display geometry and trip-aware demand heat (2026-11-30)
+
+There are now two geometries, and they are never mixed:
+- **Analytical:** the recorded GPS logs and the DBSCAN centroids. These are unchanged: logs, timestamps, the DBSCAN input, centroids, ids, counts, occupancy, load factor, tiers, the registry and `physical_location_id`.
+- **Display:** what the map draws. It is produced by `app/analytics/route_display.py`, read-only and in memory; nothing is stored.
+
+### 14.1 Why the heat was inaccurate
+
+The heat summed occupancy over every GPS reading in a bin. On the fixture, that per-bin sum correlates **1.00** with the reading count. It therefore measured how long the jeep stayed and how often the phone logged, not passengers.
+
+The fixture's occupancy is synthetic: it changes at every 3 s step, with a median |Δ| of 7. A boarding/alighting metric built on occupancy changes therefore cannot be validated on it, and it would itself depend on sampling.
+
+### 14.2 The heat metric now
+
+- **Per trip, per 50 m of its direction's route:** the mean occupancy of that trip's readings there. Each trip contributes one value, however many readings it logged. POOR-accuracy readings are excluded, as they are from DBSCAN.
+- **Per segment:** the per-trip means and the trip count. The map averages over (trip, segment) pairs.
+- **Correlation with reading count:** 0.01–0.04, against 1.00 before. Every segment is supported by 5–6 trips; none rests on a single trip.
+- **Scale:** groups of about one heat radius at the current zoom, stretched linearly from P5 to P98 with a small floor. The legend prints the passenger values at both ends.
+- **Placement:** heat points sit on the route itself (segment midpoints), with an 11 px radius, so the heat stays on the corridor.
+- **Demand Hotspots** uses the same segments for exactly the trips its hotspots come from.
+
+### 14.3 Display path (`GET /analytics/route-display`)
+
+**Display route.** `app/data/route_display_geometry.json` comes from `scripts/build_route_display_geometry.py`, built from the OSM snapshot:
+- each direction's analytical polyline is sampled every 5 m;
+- each sample is moved onto the OSM centre-line of the route's own road for that stretch (names from `route_roads.json`), within 20 m;
+- one-way carriageways are used only in the direction of travel.
+
+The result: 99.4% (Malanday → Recto) and 100% (Recto → Malanday) of samples sit on the centre-line, and no vertex is more than 17 m from the analytical polyline. The analytical polyline had vertices up to 299 m apart, which cut corners.
+
+**Matching** (each trip, in time order, on its own direction's route only):
+- **Window:** the next reading is searched from 40 m behind to 25 m/s × elapsed + 30 m ahead.
+- **No reversing:** the display never runs backwards.
+- **Not snapped:** a reading more than 50 m off the route, or only explicable outside the window (a spike), is neither snapped nor drawn.
+- **Breaks:** 3 or more such readings in a row, or a jump over 300 m, break the path and the route is re-acquired. No line is invented across a gap.
+- **Drawing:** each unbroken run is drawn as the display route between its first and last position.
+
+**Display path QA** (real-coordinate fixture, every trip):
+
+| Direction | Moved: median | P75 | P95 | Max | Within 10 m | Within 25 m | Beyond 50 m | Unplaced | Pieces per trip |
+|---|---|---|---|---|---|---|---|---|---|
+| Malanday → Recto (6 trips) | 3.8–5.4 m | 6.7–10.5 m | 14.4–25.0 m | 61 m | 73–86% | 95–99% | ≤ 0.1% | 1.2–2.9% | 1–6 |
+| Recto → Malanday (5 trips) | 3.7–5.2 m | 6.9–11.4 m | 17.6–26.6 m | 60 m | 71–84% | 94–97% | ≤ 0.7% | 2.0–3.8% | 3–14 |
+
+- **Continuity:** the largest step within a piece is about 105 m (3 s windows), with no backward steps.
+- **Median move:** the recorded traces sit 3–10 m from the OSM centre-line, which accounts for it.
+
+### 14.4 Hotspots and stops
+
+**Hotspots.** `StopClusterOut` gains `display_latitude`, `display_longitude` and `route_offset_m`.
+- **On the route:** the marker is drawn on the display route when the centroid is within 50 m. That covers 31 of 33 (Malanday → Recto) and 20 of 21 / 31 of 31 (Recto → Malanday), moved a median of 3–6 m.
+- **Otherwise:** the hotspot is drawn at its centroid and flagged: "Near Jollibee (Malinta)" at 78 m, "Near T Bugallon / Cavite" at 77 m, and one generic hotspot at 151 m.
+- **Mixed-direction runs** get no display position.
+- **Popups** always show the analytical centroid.
+
+**Verified stops.** `/analytics/canonical-stops?direction=` adds a display position within 100 m.
+
+**Unchanged:** names, label sources and identity.
+
+### 14.5 Remaining anomalies
+
+- **Cut corner:** one Malanday → Recto corner (about 12.97–13.03 km) has no route road within 20 m of the analytical polyline. The display there keeps the polyline's 40 m chord.
+- **Hotspots off the route:** the hotspots above lie 77–151 m from the route. That reflects their recorded positions, so they are drawn as recorded and flagged.
+- **Heat range on the fixture:** about 11–19 passengers, because the occupancy is synthetic. Real counts will show real contrast on the same scale.
