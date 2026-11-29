@@ -319,7 +319,7 @@ export default function AdminMap() {
                     /* The marker sits on the DBSCAN centroid. The label only
                        names it; the verified stop's coordinate is never used
                        to place it. */
-                    const hl = hotspotLabel(c.canonical_stop_match);
+                    const hl = hotspotLabel(c.canonical_stop_match, c);
                     return (
                     <CircleMarker
                       key={`hs-${c.cluster_id}`}
@@ -362,9 +362,7 @@ export default function AdminMap() {
                             fontSize: 11, lineHeight: 1.5,
                             color: HOTSPOT_LABEL_TONE[hl.tone],
                           }}>
-                            {hl.detail
-                              ? `${hl.detail}.`
-                              : "No verified stop within 150 m."}
+                            {`${hl.detail}.`}
                             {hl.alternative && ` Also close to ${hl.alternative}.`}
                             {/* Two hotspots cannot both BE one stop, so only
                                 the nearest carries the plain name. */}
@@ -504,9 +502,9 @@ export default function AdminMap() {
                       ? shownRows.map(c => {
                           const col = DEMAND_COLOR[c.demand_tier] || "#8e9ab0";
                           /* Same label as the marker and popup: a verified
-                             stop name, "Near <stop>", or "Unnamed demand
-                             hotspot" — never an invented name. */
-                          const hl = hotspotLabel(c.canonical_stop_match);
+                             stop name, "Near <stop>", the route road, or the
+                             centroid — never an invented stop name. */
+                          const hl = hotspotLabel(c.canonical_stop_match, c);
                           return (
                             <button
                               key={`hsrow-${c.cluster_id}`}

@@ -511,3 +511,89 @@ What did not change:
 
 No DBSCAN, threshold, matcher, route, analytics, schema, API or frontend change was made.
 
+
+## 12. Every hotspot named, on every map (2026-11-30)
+
+### 12.1 Root causes
+
+| # | Defect | Effect |
+|---|---|---|
+| 1 | `/{trip_id}/dbscan`, `/dbscan-kalman` and `/wdbscan` never attached `canonical_stop_match`. | **Single Trip:** re-running DBSCAN or comparing algorithms showed every hotspot as unnamed, even next to a verified stop. |
+| 2 | `/{trip_id}/run-all`, `/merged/run-all` and `/merged/compare` built clusters by hand and dropped `cluster_type` and `avg_velocity_ms`. | Every cluster arrived as `TRUE_STOP` at 0 m/s. Type counts and the trip map's label placement were wrong. |
+| 3 | The trip map (`TripMap.jsx`) showed no hotspot name at all (only "C-id · type"). It also carried its own hard-coded list of 61 "field-verified ground truth" stops, rounded to about 100 m and including excluded and rejected records (Bread of Life, CDC, Quezon/P. Paredes, Tomas Mapua/Batangas). | Its stop layer contradicted the registry. |
+| 4 | The trip map snapped every GPS log **and every DBSCAN centroid** onto the corridor polyline before drawing. | Recorded positions and hotspot coordinates were shown moved. |
+| 5 | By Day and All Trips merged **both directions** into one clustering run, and By Day had no map. | Hotspots mixed both sides of the corridor. Only BOTH stops could name them, because a mixed selection has no direction. |
+| 6 | A hotspot with no verified stop within 150 m was labelled "Unnamed demand hotspot". | There was no stable or geographic name for honest non-matches. |
+
+**Checked and not defective:**
+- Registry loading and lat/lon order: every VERIFIED row is in the corridor box, and there are no duplicate ids.
+- Source/backend CSV parity: byte-identical.
+- The Haversine (`corridor.haversine_m`), the bands, the tie, contest and duplicate rules, and direction eligibility.
+- The Demand Hotspots data path.
+
+**Tie rule:** every hotspot with an eligible stop within 75 m that is not NAMED is a tie, kept on purpose: Cayetano vs SM Center at 72.5 m, and Recto LRT vs Isetann at 62.3 m. There are no unexplained misses.
+
+### 12.2 Changes
+
+- **Naming hierarchy** (`canonical_stop_match.py`, the only matcher). `label_source` is new:
+
+  | `label_source` | Label | When |
+  |---|---|---|
+  | `VERIFIED_STOP` | the verified stop's name | NAMED |
+  | `NEAR_VERIFIED_STOP` | "Near <stop>" | NEAR, tied or contested |
+  | `ROAD` | "Along <road>" | UNNAMED, but the centroid is certainly on one named road of the route |
+  | `GENERIC` | "Demand hotspot at <lat>, <lon>" | UNNAMED otherwise. Stable, because it comes from the centroid only. |
+
+  ROAD and GENERIC stay band UNNAMED, with no `canonical_stop_id` and no `physical_location_id`.
+
+- **Route roads** (`route_roads.py` and `app/data/route_roads.json`):
+  - The road a hotspot is on is read from a per-direction table of polyline stretches. `scripts/build_route_roads.py` generates the table from the OpenStreetMap snapshot (Overpass, OSM base 2026-11-29T10:10Z, ODbL).
+  - **How the table is built:** the route is sampled every 5 m; each sample takes the nearest drivable named way within 12 m. A sample is left unnamed when a different road is within 3 m. Short runs are dropped, and the same road is joined across cross-street gaps of 80 m or less.
+  - **When a road is returned:** only when the centroid is within 40 m of its direction's polyline, and at least 20 m inside one stretch. A hotspot at a change of road gets no road.
+  - **Mixed selections:** both polylines must agree.
+
+- **Endpoints:**
+  - All nine cluster outputs go through `_cluster_to_dict` and `_attach_canonical_names`.
+  - New read-only `GET /analytics/canonical-stops?direction=` returns the matcher's own candidate set: ADMIN-only, with no database access.
+
+- **Frontend:**
+  - `hotspotLabel(match, cluster)` formats all four sources and never returns blank. An older backend's payload falls back to the same centroid label.
+  - Demand Hotspots, the Analytics Engine cards and the Stop Detection table (new Location column), and the trip map all call it.
+
+- **Trip map:**
+  - Each cluster tooltip shows the hotspot name.
+  - Verified stops come from the registry endpoint, one marker per stop and only for the trip's direction. The callers pass the trip's recorded direction.
+  - GPS and centroids are drawn as recorded.
+
+- **By Day / All Trips:**
+  - A direction selector (default Malanday → Recto); the merged run uses only that direction's trips.
+  - A new "Day map" opens the trip map in whole-day mode: the merged run's own named clusters, one GPS path per trip, and no START/END pins.
+
+**Unchanged:**
+- DBSCAN parameters, filtering, centroids, occupancy, load factor, demand tiers, the bands and the tie rules.
+- The registry, the exclusions and the Demand Hotspots basemap.
+
+### 12.3 Hotspot labels on the real-coordinate fixture
+
+| Dataset | Clusters | Verified stop | Near verified stop | Road | Generic | Blank |
+|---|---:|---:|---:|---:|---:|---:|
+| endpoint · Malanday → Recto | 33 | 9 | 15 | 4 | 5 | 0 |
+| page · Malanday → Recto | 33 | 9 | 15 | 4 | 5 | 0 |
+| endpoint · Recto → Malanday | 21 | 10 | 2 | 8 | 1 | 0 |
+| page · Recto → Malanday | 31 | 19 | 4 | 8 | 0 | 0 |
+
+**Why the remaining generic labels stay generic:**
+- **Road changes:** T. Mapua → F. Yuseco at two hotspots, and the Mendoza Blvd / Recto end.
+- **Ambiguous stretch:** the Rizal Avenue Extension stretch between about 10.35 and 10.76 km on Malanday → Recto, where another named road runs alongside.
+- **Off the route:** one Recto → Malanday hotspot 149 m from the polyline.
+
+No road is guessed in any of these cases.
+
+### 12.4 Verified-stop geolocation (52 eligible)
+
+- **Coordinates:** every VERIFIED record is valid, in lat/lon order and inside the corridor.
+- **Intersections:** within 30 m of a route they serve.
+- **Set-back landmarks:** within 100 m. The largest offsets are Karuhatan Public Market 88 m, South Supermarket 87 m and Malinta Elementary School 78 m; each is pinned on the building.
+- **Far-side BOTH stops:** the four Oroquieta intersections (MNL-012/014/015/016) are recorded in both directions, but lie about 100 m from the Malanday → Recto polyline. As section 4 decided, they can only produce "Near" on that side; a regression test pins this.
+- **Duplicates:** no two eligible records lie within the 15 m duplicate radius.
+

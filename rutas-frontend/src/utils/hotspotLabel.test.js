@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
-  hotspotLabel, HOTSPOT_BAND, HOTSPOT_LABEL_TONE, UNNAMED_HOTSPOT_LABEL, DEMAND_COLOR,
+  hotspotLabel, HOTSPOT_BAND, HOTSPOT_LABEL_TONE, HOTSPOT_SOURCE, genericHotspotLabel, DEMAND_COLOR,
 } from "./adminFormatters.js";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../config/basemap.js";
 
@@ -39,24 +39,52 @@ test("tie and contest details are carried for the popup", () => {
   assert.equal(l.contested, true);
 });
 
-test("an unmatched hotspot is an Unnamed demand hotspot, with no invented name", () => {
-  const l = hotspotLabel({ band: "UNNAMED", display_name: "Unnamed demand hotspot",
-    canonical_stop_id: null, canonical_name: null, distance_m: 412.0,
-    nearest_canonical_stop_id: "STOP-VAL-005" });
-  assert.equal(l.text, "Unnamed demand hotspot");
-  assert.equal(l.text, UNNAMED_HOTSPOT_LABEL);
-  assert.equal(l.detail, null);
+const cluster = { cluster_id: 7, centroid_lat: 14.619603, centroid_lon: 120.982003 };
+
+test("an unmatched hotspot on the route is named after its road, not as a stop", () => {
+  const l = hotspotLabel({ band: "UNNAMED", display_name: "Along MacArthur Highway",
+    label_source: "ROAD", road_name: "MacArthur Highway", canonical_stop_id: null,
+    canonical_name: null, distance_m: 264.4, nearest_canonical_stop_id: "STOP-VAL-030" }, cluster);
+  assert.equal(l.band, HOTSPOT_BAND.UNNAMED);
+  assert.equal(l.source, HOTSPOT_SOURCE.ROAD);
+  assert.equal(l.text, "Along MacArthur Highway");
+  assert.match(l.detail, /No verified stop within 150 m/);
+  assert.equal(l.tone, "road");
+  assert.equal(l.physicalLocationId, null);
+});
+
+test("an unmatched hotspot off any named road gets the stable centroid label", () => {
+  const l = hotspotLabel({ band: "UNNAMED", display_name: "Demand hotspot at 14.6196, 120.9820",
+    label_source: "GENERIC", distance_m: 255.2 }, cluster);
+  assert.equal(l.text, "Demand hotspot at 14.6196, 120.9820");
+  assert.equal(l.text, genericHotspotLabel(cluster));        // same text as the backend
+  assert.equal(l.source, HOTSPOT_SOURCE.GENERIC);
   assert.equal(l.tone, "unnamed");
 });
 
-test("missing, malformed or obsolete payloads never show a stale name", () => {
-  for (const m of [undefined, null, {}, { band: "NAMED" }, { band: "NEAR", canonical_name: "X" },
-                   { band: "NAMED", canonical_name: "  ", distance_m: 5 },
-                   { band: "MATCHED", canonical_name: "X", distance_m: 5 },
-                   // the old field_stop_match shape is not understood as a name
-                   { status: "matched", stop_name: "Isetann", distance_m: 71 }]) {
-    assert.equal(hotspotLabel(m).text, UNNAMED_HOTSPOT_LABEL, JSON.stringify(m));
+test("no payload ever renders as blank or as the old Unnamed wording", () => {
+  const payloads = [undefined, null, {}, { band: "NAMED" }, { band: "NEAR", canonical_name: "X" },
+    { band: "NAMED", canonical_name: "  ", distance_m: 5 },
+    { band: "MATCHED", canonical_name: "X", distance_m: 5 },
+    // an older backend's unnamed payload
+    { band: "UNNAMED", display_name: "Unnamed demand hotspot", distance_m: 400 },
+    // a ROAD claim without a road name is not trusted
+    { band: "UNNAMED", label_source: "ROAD", display_name: "Along X" },
+    // the old field_stop_match shape is not understood as a name
+    { status: "matched", stop_name: "Isetann", distance_m: 71 }];
+  for (const m of payloads) {
+    const l = hotspotLabel(m, cluster);
+    assert.equal(l.text, genericHotspotLabel(cluster), JSON.stringify(m));
+    assert.ok(l.text.trim() && !/Unnamed/.test(l.text));
+    assert.equal(l.physicalLocationId, null);
   }
+  // without a cluster the label is still non-empty
+  assert.equal(hotspotLabel(null).text, "Demand hotspot");
+  assert.equal(hotspotLabel(null, { cluster_id: 3 }).text, "Demand hotspot 3");
+});
+
+test("the generic label is stable: the same centroid always gives the same text", () => {
+  assert.equal(genericHotspotLabel({ ...cluster, cluster_id: 99 }), genericHotspotLabel(cluster));
 });
 
 test("a named hotspot passes its shared physical identity through", () => {
@@ -95,7 +123,7 @@ test("the old misleading label is gone from every source file", () => {
 });
 
 test("every label tone has a colour, separate from the demand palette", () => {
-  for (const tone of ["named", "near", "unnamed"]) assert.ok(HOTSPOT_LABEL_TONE[tone]);
+  for (const tone of ["named", "near", "road", "unnamed"]) assert.ok(HOTSPOT_LABEL_TONE[tone]);
   const tier = new Set(Object.values(DEMAND_COLOR));
   for (const c of Object.values(HOTSPOT_LABEL_TONE)) assert.ok(!tier.has(c));
 });
@@ -115,7 +143,7 @@ test("markers sit on the DBSCAN centroid, never on a stop coordinate", () => {
 });
 
 test("marker tooltip, popup and sidebar all use the same label", () => {
-  assert.equal((page.match(/hotspotLabel\(c\.canonical_stop_match\)/g) || []).length, 2);  // marker + row
+  assert.equal((page.match(/hotspotLabel\(c\.canonical_stop_match, c\)/g) || []).length, 2);  // marker + row
   assert.match(page, /<Tooltip[^>]*>\{hl\.text\}<\/Tooltip>/);
   assert.match(page, /admin-map-popup-name">\{hl\.text\}/);
   assert.match(page, /Detected hotspot \{c\.cluster_id\}/);   // identification kept

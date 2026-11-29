@@ -15,8 +15,9 @@ import pytest
 
 from app.analytics import canonical_stop_match as csm
 from app.analytics.canonical_stop_match import (
-    BAND_NAMED, BAND_NEAR, BAND_UNNAMED, UNNAMED_LABEL, CanonicalStop,
-    candidates, haversine_m, name_hotspot, name_hotspots, valid_coordinate,
+    BAND_NAMED, BAND_NEAR, BAND_UNNAMED, CanonicalStop,
+    SOURCE_GENERIC, SOURCE_NEAR, SOURCE_ROAD, SOURCE_STOP,
+    candidates, generic_label, haversine_m, name_hotspot, name_hotspots, valid_coordinate,
 )
 
 from app.analytics.corridor import EARTH_RADIUS_M as R
@@ -53,21 +54,23 @@ def test_exact_coordinate_is_named():
     (75.0, BAND_NAMED, "Stop A"),            # 0-75 m inclusive
     (75.5, BAND_NEAR, "Near Stop A"),        # just beyond 75 m
     (150.0, BAND_NEAR, "Near Stop A"),       # 150 m inclusive
-    (150.5, BAND_UNNAMED, UNNAMED_LABEL),    # just beyond 150 m
+    (150.5, BAND_UNNAMED, None),             # just beyond 150 m: fallback label
     (75.1, BAND_NEAR, "Near Stop A"),        # first reported step past 75 m
-    (150.1, BAND_UNNAMED, UNNAMED_LABEL),    # first reported step past 150 m
+    (150.1, BAND_UNNAMED, None),             # first reported step past 150 m
 ])
 def test_band_boundaries(metres, band, text):
     lat, lon = north(LAT, LON, metres)
     assert abs(haversine_m(lat, lon, LAT, LON) - metres) < 1e-6
     m = label(lat, lon, [stop("A")])
-    assert (m.band, m.display_name) == (band, text)
+    # off the route (no road), so an UNNAMED hotspot gets the stable centroid label
+    assert (m.band, m.display_name) == (band, text or generic_label(lat, lon))
     assert m.distance_m == round(metres, 1)
 
 
 def test_unnamed_still_reports_the_nearest_distance_but_no_name():
     m = label(*north(LAT, LON, 400), [stop("A")])
-    assert m.band == BAND_UNNAMED and m.display_name == "Unnamed demand hotspot"
+    assert m.band == BAND_UNNAMED and m.label_source == SOURCE_GENERIC
+    assert m.display_name == generic_label(*north(LAT, LON, 400)) != "Unnamed demand hotspot"
     assert m.canonical_stop_id is None and m.canonical_name is None
     assert m.nearest_canonical_stop_id == "A" and m.distance_m == 400.0
 
@@ -529,7 +532,9 @@ def test_centroid_is_never_moved_to_the_stop(real, direction):
             assert m["distance_m"] == d <= 150.0
             assert (m["band"] == BAND_NAMED) <= (d <= 75.0)
         else:
-            assert m["display_name"] == "Unnamed demand hotspot"
+            assert m["label_source"] in (SOURCE_ROAD, SOURCE_GENERIC) and m["display_name"].strip()
+            assert m["canonical_stop_id"] is None and m["physical_location_id"] is None
+        assert m["display_name"].strip() and m["display_name"] != "Unnamed demand hotspot"
 
 
 def test_naming_does_not_alter_stored_gps_observations(real):

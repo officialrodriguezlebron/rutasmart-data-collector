@@ -131,7 +131,8 @@ def test_case_b_hotspots_180m_apart_are_not_the_same_place():
 
 def test_case_c_beyond_150m_is_an_unnamed_demand_hotspot():
     m = name_hotspot(*north(LAT, LON, 151), MR, candidates([stop("X")]))
-    assert (m.band, m.display_name) == (BAND_UNNAMED, "Unnamed demand hotspot")
+    assert m.band == BAND_UNNAMED and m.label_source in ("ROAD", "GENERIC")
+    assert m.display_name.strip() and m.display_name != "Unnamed demand hotspot"
     assert m.physical_location_id is None and m.canonical_stop_id is None
     assert "No nearby field stop identified" not in m.display_name
 

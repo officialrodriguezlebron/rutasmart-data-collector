@@ -1,0 +1,140 @@
+{
+ "source": "OpenStreetMap contributors (ODbL), Overpass snapshot",
+ "osm_base": "2026-11-29T10:10:52Z",
+ "method": {
+  "sample_m": 5.0,
+  "match_m": 12.0,
+  "ambiguous_m": 3.0,
+  "min_stretch_m": 40.0,
+  "junction_gap_m": 80.0,
+  "highway": [
+   "primary",
+   "residential",
+   "secondary",
+   "tertiary",
+   "trunk",
+   "unclassified"
+  ]
+ },
+ "directions": {
+  "MALANDAY-RECTO": [
+   [
+    98.0,
+    5160.2,
+    "MacArthur Highway"
+   ],
+   [
+    5255.8,
+    8083.0,
+    "MacArthur Highway"
+   ],
+   [
+    8211.4,
+    10172.4,
+    "Rizal Avenue Extension"
+   ],
+   [
+    10301.8,
+    10343.5,
+    "Rizal Avenue Extension"
+   ],
+   [
+    10763.3,
+    10949.5,
+    "Rizal Avenue Extension"
+   ],
+   [
+    10974.6,
+    11758.4,
+    "Abad Santos Avenue"
+   ],
+   [
+    11774.0,
+    11852.1,
+    "Tecson Street"
+   ],
+   [
+    11898.2,
+    12085.8,
+    "Bugallon Street"
+   ],
+   [
+    12101.1,
+    12228.9,
+    "Severino Reyes Street"
+   ],
+   [
+    12239.1,
+    12326.1,
+    "Antipolo Street"
+   ],
+   [
+    12376.3,
+    12727.0,
+    "T. Mapua Street"
+   ],
+   [
+    12737.1,
+    12921.5,
+    "F. Yuseco Street"
+   ],
+   [
+    13054.6,
+    14341.4,
+    "Felix Huertas Street"
+   ],
+   [
+    14356.5,
+    14510.4,
+    "Fugoso Street"
+   ],
+   [
+    14572.0,
+    14835.9,
+    "Mendoza Boulevard"
+   ],
+   [
+    14936.3,
+    15001.5,
+    "Mendoza Boulevard"
+   ],
+   [
+    15016.5,
+    15092.5,
+    "C. M. Recto Avenue"
+   ]
+  ],
+  "RECTO-MALANDAY": [
+   [
+    156.5,
+    2153.2,
+    "Oroquieta Street"
+   ],
+   [
+    2164.0,
+    2254.1,
+    "Antipolo Street"
+   ],
+   [
+    2314.7,
+    3443.4,
+    "Rizal Avenue"
+   ],
+   [
+    3474.7,
+    4134.6,
+    "Rizal Avenue Extension"
+   ],
+   [
+    4242.7,
+    6204.6,
+    "Rizal Avenue Extension"
+   ],
+   [
+    6328.4,
+    14573.4,
+    "MacArthur Highway"
+   ]
+  ]
+ }
+}

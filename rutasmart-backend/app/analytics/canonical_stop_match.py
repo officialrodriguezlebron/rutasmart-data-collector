@@ -14,7 +14,17 @@ decided on the reported distance rounded to 0.1 m):
 
     0 <= d <= 75     NAMED     "Mercury Drug Store (Malanday)"
     75 < d <= 150    NEAR      "Near Mercury Drug Store (Malanday)"
-    d > 150          UNNAMED   "Unnamed demand hotspot"
+    d > 150          UNNAMED   a fallback label (below), never a stop name
+
+Every hotspot gets a non-empty label; `label_source` says where it came from:
+
+    VERIFIED_STOP       NAMED: the verified stop's name
+    NEAR_VERIFIED_STOP  NEAR:  "Near <verified stop>"
+    ROAD                UNNAMED, but the centroid is unmistakably on one named
+                        road of the route (app/analytics/route_roads.py):
+                        "Along <road>" — a road, not a stop or a landmark
+    GENERIC             UNNAMED otherwise: "Demand hotspot at <lat>, <lon>",
+                        stable because it is derived from the centroid only
 
 A name means "this hotspot lies within the naming radius of this verified
 stop". The canonical coordinate is a reference for the name only: the hotspot
@@ -77,6 +87,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 # The project's one Haversine (Earth radius 6 371 000 m), argument order
 # (lat, lon, lat, lon) — the same function corridor map-matching uses.
 from app.analytics.corridor import haversine_m
+from app.analytics.route_roads import road_at
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 REGISTRY_FILE = DATA_DIR / "canonical_stops.csv"
@@ -96,7 +107,14 @@ USABLE_SOURCES = frozenset({
 BOTH = "BOTH"
 
 BAND_NAMED, BAND_NEAR, BAND_UNNAMED = "NAMED", "NEAR", "UNNAMED"
-UNNAMED_LABEL = "Unnamed demand hotspot"
+SOURCE_STOP, SOURCE_NEAR, SOURCE_ROAD, SOURCE_GENERIC = (
+    "VERIFIED_STOP", "NEAR_VERIFIED_STOP", "ROAD", "GENERIC")
+INVALID_LABEL = "Demand hotspot (no valid coordinate)"
+
+
+def generic_label(lat: float, lon: float) -> str:
+    """Stable last-resort label: from the centroid alone, never from run order."""
+    return "Demand hotspot at %.4f, %.4f" % (lat, lon)
 
 
 # ── Registry ──────────────────────────────────────────────────────────────────
@@ -211,13 +229,29 @@ class CanonicalStopMatch:
     # hotspots get None, so no shared identity is ever inferred from a
     # weaker or ambiguous relationship.
     physical_location_id: Optional[str] = None
+    # Where display_name came from: VERIFIED_STOP | NEAR_VERIFIED_STOP |
+    # ROAD | GENERIC. ROAD and GENERIC are UNNAMED: no verified stop names
+    # the hotspot, and the label must not be read as one.
+    label_source: str = ""
+    road_name: Optional[str] = None             # ROAD only
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
-def _unnamed(reason: str, **kw) -> CanonicalStopMatch:
-    return CanonicalStopMatch(BAND_UNNAMED, UNNAMED_LABEL, reason=reason, **kw)
+def _unnamed(reason: str, lat: Optional[float] = None, lon: Optional[float] = None,
+             direction: Optional[str] = None, **kw) -> CanonicalStopMatch:
+    """An UNNAMED hotspot, labelled by the route road or, failing that, its centroid."""
+    if lat is None or lon is None:
+        return CanonicalStopMatch(BAND_UNNAMED, INVALID_LABEL, reason=reason,
+                                  label_source=SOURCE_GENERIC, **kw)
+    road = road_at(lat, lon, direction)
+    if road:
+        return CanonicalStopMatch(BAND_UNNAMED, "Along %s" % road, label_source=SOURCE_ROAD,
+                                  road_name=road, reason=reason + "; on the route along %s" % road,
+                                  **kw)
+    return CanonicalStopMatch(BAND_UNNAMED, generic_label(lat, lon), reason=reason,
+                              label_source=SOURCE_GENERIC, **kw)
 
 
 def name_hotspot(lat: Any, lon: Any, direction: Optional[str],
@@ -226,11 +260,12 @@ def name_hotspot(lat: Any, lon: Any, direction: Optional[str],
     if not valid_coordinate(lat, lon):
         return _unnamed("hotspot centroid is not a valid coordinate")
     lat, lon = float(lat), float(lon)
+    here = dict(lat=lat, lon=lon, direction=direction)
     ranked = sorted(((haversine_m(lat, lon, s.latitude, s.longitude), s)
                      for s in stops if s.eligible and s.serves(direction)),
                     key=lambda t: (t[0], t[1].canonical_stop_id))
     if not ranked:
-        return _unnamed("no verified canonical stop serves this direction")
+        return _unnamed("no verified canonical stop serves this direction", **here)
 
     d0, best = ranked[0]
     d1, runner = ranked[1] if len(ranked) > 1 else (math.inf, None)
@@ -241,14 +276,14 @@ def name_hotspot(lat: Any, lon: Any, direction: Optional[str],
     base = dict(distance_m=d0, nearest_canonical_stop_id=best.canonical_stop_id)
     if d0 > NEAR_M:
         return _unnamed("nearest verified stop %s is %.0f m away (more than %.0f m)"
-                        % (best.canonical_stop_id, d0, NEAR_M), **base)
+                        % (best.canonical_stop_id, d0, NEAR_M), **here, **base)
 
     tied = runner is not None and (d1 - d0 <= TIE_ABS_M or d1 <= d0 * TIE_RATIO)
     if d0 <= NAME_M and not tied:
         return CanonicalStopMatch(
             BAND_NAMED, best.canonical_name, best.canonical_stop_id, best.canonical_name,
             reason="%.0f m from verified stop (within %.0f m)" % (d0, NAME_M),
-            physical_location_id=best.canonical_stop_id, **base)
+            physical_location_id=best.canonical_stop_id, label_source=SOURCE_STOP, **base)
     if tied:
         reason = ("%s (%.0f m) and %s (%.0f m) are effectively equally close"
                   % (best.canonical_stop_id, d0, runner.canonical_stop_id, d1))
@@ -257,7 +292,7 @@ def name_hotspot(lat: Any, lon: Any, direction: Optional[str],
     return CanonicalStopMatch(
         BAND_NEAR, "Near %s" % best.canonical_name, best.canonical_stop_id,
         best.canonical_name, alternative_stop_name=(runner.canonical_name if tied else None),
-        reason=reason, **base)
+        reason=reason, label_source=SOURCE_NEAR, **base)
 
 
 def name_hotspots(centroids: Sequence[Tuple[Any, Any]], direction: Optional[str],
@@ -277,6 +312,7 @@ def name_hotspots(centroids: Sequence[Tuple[Any, Any]], direction: Optional[str]
         for i in idxs[1:]:
             m = out[i]
             m.band, m.contested = BAND_NEAR, True
+            m.label_source = SOURCE_NEAR
             m.physical_location_id = None          # only the nearest IS the stop
             m.display_name = "Near %s" % m.canonical_name
             m.reason += "; a nearer hotspot already carries this name"

@@ -54,6 +54,7 @@ export default function AdminCorridors() {
   const [direction, setDirection] = useState("ALL");
   const [range, setRange] = useState("ALL");
   const [mapTripId, setMapTripId] = useState(null);
+  const [mapTripDir, setMapTripDir] = useState(null);
 
   const a = useCorridorAnalytics({ direction, range });
 
@@ -287,7 +288,7 @@ export default function AdminCorridors() {
                         <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                           <button type="button" className="rs-btn"
                             style={{ padding: "4px 9px", fontSize: 11.5 }}
-                            onClick={() => setMapTripId(t.trip_id)}>
+                            onClick={() => { setMapTripId(t.trip_id); setMapTripDir(t.direction); }}>
                             Map
                           </button>
                           <Link className="rs-btn" style={{ padding: "4px 9px", fontSize: 11.5 }}
@@ -319,7 +320,7 @@ export default function AdminCorridors() {
       )}
 
       {mapTripId && createPortal(
-        <TripMap tripId={mapTripId} onClose={() => setMapTripId(null)} />,
+        <TripMap tripId={mapTripId} direction={mapTripDir} onClose={() => setMapTripId(null)} />,
         document.body,
       )}
     </>

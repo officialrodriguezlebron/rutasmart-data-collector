@@ -14,6 +14,8 @@ GET /analytics/{trip_id}/time         Time period distribution
 GET /analytics/{trip_id}/run-all      All four features in one call
 """
 
+from typing import List, Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from app.security import require_role
@@ -66,8 +68,10 @@ from app.analytics.schemas import (
     DaviesBouldinResultOut,
     GroundTruthMatchOut,
     CanonicalStopMatchOut,
+    CanonicalStopOut,
 )
 from app.analytics.canonical_stop_match import (
+    CANDIDATES as _CANDIDATES,
     name_clusters as _name_clusters,
     resolve_direction as _resolve_direction,
 )
@@ -188,6 +192,23 @@ def _cluster_to_dict(c) -> dict:
     }
 
 
+# ── Verified canonical stops (the ones that can name a hotspot) ─────────────
+@router.get("/canonical-stops", response_model=List[CanonicalStopOut])
+@limiter.limit(ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+def get_canonical_stops(
+    request: Request,
+    direction: Optional[str] = Query(default=None,
+                                     description="MALANDAY-RECTO or RECTO-MALANDAY; omit for BOTH-only"),
+):
+    """The eligible verified stops serving `direction` (same set the matcher
+    uses: VERIFIED, accepted source, valid coordinate, not excluded, same-place
+    duplicates collapsed). Lets the trip and day maps draw the registry instead
+    of a separate hard-coded list. Read-only; no database access."""
+    return [CanonicalStopOut(canonical_stop_id=s.canonical_stop_id, canonical_name=s.canonical_name,
+                             direction=s.direction, latitude=s.latitude, longitude=s.longitude)
+            for s in _CANDIDATES if s.serves(direction)]
+
+
 # ── Merged multi-trip run-all ─────────────────────────────────────────────
 # IMPORTANT: this must be defined BEFORE any /{trip_id}/... routes.
 # FastAPI matches routes in order — if /{trip_id}/run-all is registered first,
@@ -254,18 +275,7 @@ def run_merged_analytics(
     gps_quality  = GPSQualityResult(trip_id=label, **quality_raw)
 
     dbscan_raw   = run_dbscan(all_points, cap, eps_m, min_samples)
-    clusters_out = [StopClusterOut(**{
-        "cluster_id":      c.cluster_id,
-        "centroid_lat":    c.centroid_lat,
-        "centroid_lon":    c.centroid_lon,
-        "point_count":     c.point_count,
-        "avg_occupancy":   c.avg_occupancy,
-        "max_occupancy":   c.max_occupancy,
-        "demand_tier":     c.demand_tier,
-        "peak_period":     c.peak_period,
-        "load_factor_pct": c.load_factor_pct,
-        "noise_ratio_pct": c.noise_ratio_pct,
-    }) for c in dbscan_raw["clusters"]]
+    clusters_out = [StopClusterOut(**_cluster_to_dict(c)) for c in dbscan_raw["clusters"]]
     _attach_canonical_names(clusters_out, dbscan_raw["clusters"], direction)
 
     dbscan = DBSCANResult(
@@ -374,13 +384,7 @@ def run_merged_compare(
 
     # ① Vanilla DBSCAN
     vanilla_raw  = run_dbscan(all_points, cap, eps_m, min_samples, apply_kalman=False)
-    vanilla_clusters = [StopClusterOut(**{
-        "cluster_id": c.cluster_id, "centroid_lat": c.centroid_lat,
-        "centroid_lon": c.centroid_lon, "point_count": c.point_count,
-        "avg_occupancy": c.avg_occupancy, "max_occupancy": c.max_occupancy,
-        "demand_tier": c.demand_tier, "peak_period": c.peak_period,
-        "load_factor_pct": c.load_factor_pct, "noise_ratio_pct": c.noise_ratio_pct,
-    }) for c in vanilla_raw["clusters"]]
+    vanilla_clusters = [StopClusterOut(**_cluster_to_dict(c)) for c in vanilla_raw["clusters"]]
     _attach_canonical_names(vanilla_clusters, vanilla_raw["clusters"], direction)
     vanilla = DBSCANResult(
         trip_id=label, clusters=vanilla_clusters,
@@ -391,13 +395,7 @@ def run_merged_compare(
 
     # ② Kalman + DBSCAN
     kalman_raw   = run_dbscan(all_points, cap, eps_m, min_samples, apply_kalman=True)
-    kalman_clusters = [StopClusterOut(**{
-        "cluster_id": c.cluster_id, "centroid_lat": c.centroid_lat,
-        "centroid_lon": c.centroid_lon, "point_count": c.point_count,
-        "avg_occupancy": c.avg_occupancy, "max_occupancy": c.max_occupancy,
-        "demand_tier": c.demand_tier, "peak_period": c.peak_period,
-        "load_factor_pct": c.load_factor_pct, "noise_ratio_pct": c.noise_ratio_pct,
-    }) for c in kalman_raw["clusters"]]
+    kalman_clusters = [StopClusterOut(**_cluster_to_dict(c)) for c in kalman_raw["clusters"]]
     _attach_canonical_names(kalman_clusters, kalman_raw["clusters"], direction)
     kalman = DBSCANResult(
         trip_id=label, clusters=kalman_clusters,
@@ -408,13 +406,7 @@ def run_merged_compare(
 
     # ③ W-DBSCAN
     wraw  = run_wdbscan(all_points, cap, eps_m, min_samples)
-    wclusters = [StopClusterOut(**{
-        "cluster_id": c.cluster_id, "centroid_lat": c.centroid_lat,
-        "centroid_lon": c.centroid_lon, "point_count": c.point_count,
-        "avg_occupancy": c.avg_occupancy, "max_occupancy": c.max_occupancy,
-        "demand_tier": c.demand_tier, "peak_period": c.peak_period,
-        "load_factor_pct": c.load_factor_pct, "noise_ratio_pct": c.noise_ratio_pct,
-    }) for c in wraw["clusters"]]
+    wclusters = [StopClusterOut(**_cluster_to_dict(c)) for c in wraw["clusters"]]
     _attach_canonical_names(wclusters, wraw["clusters"], direction)
     weighted = DBSCANResult(
         trip_id=label, clusters=wclusters,
@@ -720,23 +712,8 @@ def get_dbscan_clusters(
 
     result = run_dbscan(points, trip.official_capacity, eps_m, min_samples)
 
-    clusters_out = [
-        StopClusterOut(
-            cluster_id=c.cluster_id,
-            centroid_lat=c.centroid_lat,
-            centroid_lon=c.centroid_lon,
-            point_count=c.point_count,
-            avg_occupancy=c.avg_occupancy,
-            max_occupancy=c.max_occupancy,
-            demand_tier=c.demand_tier,
-            peak_period=c.peak_period,
-            load_factor_pct=c.load_factor_pct,
-            noise_ratio_pct=c.noise_ratio_pct,
-            avg_velocity_ms=c.avg_velocity_ms,
-            cluster_type=c.cluster_type,
-        )
-        for c in result["clusters"]
-    ]
+    clusters_out = [StopClusterOut(**_cluster_to_dict(c)) for c in result["clusters"]]
+    _attach_canonical_names(clusters_out, result["clusters"], trip.direction)
 
     return DBSCANResult(
         trip_id=trip_id,
@@ -790,9 +767,11 @@ def get_dbscan_kalman(
         apply_kalman=True,
     )
 
+    clusters_out = [StopClusterOut(**_cluster_to_dict(c)) for c in result["clusters"]]
+    _attach_canonical_names(clusters_out, result["clusters"], trip.direction)
     return DBSCANResult(
         trip_id=trip_id,
-        clusters=[StopClusterOut(**_cluster_to_dict(c)) for c in result["clusters"]],
+        clusters=clusters_out,
         noise_ratio=result["noise_ratio"],
         eps_m=result["eps_m"],
         min_samples=result["min_samples"],
@@ -844,9 +823,11 @@ def get_wdbscan(
         eps_m=eps_m, min_samples=min_samples,
     )
 
+    clusters_out = [StopClusterOut(**_cluster_to_dict(c)) for c in result["clusters"]]
+    _attach_canonical_names(clusters_out, result["clusters"], trip.direction)
     return DBSCANResult(
         trip_id=trip_id,
-        clusters=[StopClusterOut(**_cluster_to_dict(c)) for c in result["clusters"]],
+        clusters=clusters_out,
         noise_ratio=result["noise_ratio"],
         eps_m=result["eps_m"],
         min_samples=result["min_samples"],
@@ -1201,18 +1182,7 @@ def run_all_analytics(
 
     # ── DBSCAN ───────────────────────────────────────────────────────────────
     dbscan_raw = run_dbscan(points, trip.official_capacity, eps_m, min_samples)
-    clusters_out = [StopClusterOut(**{
-        "cluster_id":      c.cluster_id,
-        "centroid_lat":    c.centroid_lat,
-        "centroid_lon":    c.centroid_lon,
-        "point_count":     c.point_count,
-        "avg_occupancy":   c.avg_occupancy,
-        "max_occupancy":   c.max_occupancy,
-        "demand_tier":     c.demand_tier,
-        "peak_period":     c.peak_period,
-        "load_factor_pct": c.load_factor_pct,
-        "noise_ratio_pct": c.noise_ratio_pct,
-    }) for c in dbscan_raw["clusters"]]
+    clusters_out = [StopClusterOut(**_cluster_to_dict(c)) for c in dbscan_raw["clusters"]]
     _attach_canonical_names(clusters_out, dbscan_raw["clusters"], trip.direction)
 
     dbscan = DBSCANResult(
