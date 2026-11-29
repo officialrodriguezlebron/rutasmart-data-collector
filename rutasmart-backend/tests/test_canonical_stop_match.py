@@ -213,8 +213,9 @@ def test_shipped_registry_counts():
     assert len(statuses) == 90
     # + Google verification: MAL-004 UNRESOLVED -> VERIFIED, CAL-008
     # REVIEW -> VERIFIED, CAL-005 REVIEW -> REJECTED (alias of CAL-006).
+    # + evidence-derived intersections: QC-003, CAL-019, MNL-019 UNRESOLVED -> VERIFIED.
     assert {k: statuses.count(k) for k in set(statuses)} == {
-        "VERIFIED": 52, "REVIEW": 18, "REJECTED": 10, "UNRESOLVED": 10}
+        "VERIFIED": 55, "REVIEW": 18, "REJECTED": 10, "UNRESOLVED": 7}
 
 
 def test_only_verified_unexcluded_records_are_candidates():
@@ -252,7 +253,15 @@ CORRECTED = {"STOP-CAL-023": (14.636014, 120.982279),   # LRT R. Papa station
 # 4. Google verification (cached Google Places evidence + OpenStreetMap).
 GOOGLE_VERIFIED = {"STOP-MAL-004": (14.665623, 120.984195),   # MacArthur x Victoneta
                    "STOP-CAL-008": (14.654820, 120.984126)}   # SM City Grand Central
-ELIGIBLE = CONFIRMED_25 | PROMOTED_20 | set(CORRECTED) | set(GOOGLE_VERIFIED)
+# 5. Road-only field entries resolved to the OpenStreetMap crossing with the
+#    route road (on the route, inside the field-order window). Direction kept.
+EVIDENCE_DERIVED = {
+    "STOP-QC-003": ((14.624251, 120.982942), "Rizal Avenue / Cavite Street Intersection", "Cavite, Quezon City", (RM,)),
+    "STOP-CAL-019": ((14.641766, 120.983473), "Rizal Avenue Extension / 3rd Avenue Intersection",
+                     "3th Avenue West, Caloocan City", (MR, RM)),
+    "STOP-MNL-019": ((14.607613, 120.984414), "Fugoso Street / Sulu Street Intersection", "Sulu, City of Manila", (MR,)),
+}
+ELIGIBLE = CONFIRMED_25 | PROMOTED_20 | set(CORRECTED) | set(GOOGLE_VERIFIED) | set(EVIDENCE_DERIVED)
 
 AUDIT_EXCLUDED = {"STOP-MNL-020", "STOP-VAL-029", "STOP-MAL-002"}
 # Medium-confidence corrections, still deferred (Google's evidence conflicts).
@@ -264,8 +273,8 @@ INCORRECT_NO_REPLACEMENT = {"STOP-VAL-014", "STOP-CAL-010", "STOP-CAL-022", "STO
 NOT_PROMOTED = {"STOP-VAL-002", "STOP-CAL-009"}          # E. Pantaleon, McDonald's
 
 
-def test_eligible_set_is_exactly_the_approved_49():
-    assert len(ELIGIBLE) == 49
+def test_eligible_set_is_exactly_the_approved_52():
+    assert len(ELIGIBLE) == 52
     assert not (CONFIRMED_25 & PROMOTED_20) and not (ELIGIBLE & AUDIT_EXCLUDED)
     assert {s.canonical_stop_id for s in csm.REGISTRY if s.eligible} == ELIGIBLE
     assert {s.canonical_stop_id for s in csm.CANDIDATES} == ELIGIBLE
@@ -337,6 +346,44 @@ def test_google_verified_stop_has_its_coordinate_and_evidence(sid):
     for d in (MR, RM):                                          # both serve BOTH directions
         m = name_hotspot(s.latitude, s.longitude, d, csm.CANDIDATES)
         assert (m.band, m.canonical_stop_id, m.physical_location_id) == (BAND_NAMED, sid, sid)
+
+
+@pytest.mark.parametrize("sid", sorted(EVIDENCE_DERIVED))
+def test_evidence_derived_intersection_has_its_coordinate_name_and_direction(sid):
+    (lat, lon), name, field_name, serves = EVIDENCE_DERIVED[sid]
+    r, s = _row(sid), next(s for s in csm.REGISTRY if s.canonical_stop_id == sid)
+    assert (s.latitude, s.longitude) == (lat, lon)
+    assert s.eligible and r["verification_status"] == "VERIFIED"
+    assert r["canonical_name"] == name and r["field_name"] == field_name   # field name kept
+    assert r["kind"] == "intersection"
+    assert (r["coordinate_source"], r["coordinate_confidence"]) == ("MANUALLY_VERIFIED", "MEDIUM")
+    notes = r["verification_notes"]
+    assert "EVIDENCE-DERIVED 2026-11-29" in notes and "not field verification" in notes
+    assert notes.startswith("no stop point can be derived")                 # earlier notes kept
+    for d in (MR, RM):
+        m = name_hotspot(lat, lon, d, csm.CANDIDATES)
+        if d in serves:
+            assert (m.band, m.canonical_stop_id, m.physical_location_id) == (BAND_NAMED, sid, sid)
+        else:                                                   # directional stop: other direction never
+            assert m.canonical_stop_id != sid
+
+
+@pytest.mark.parametrize("sid,coord", [("STOP-CAL-025", (14.631981, 120.980433))])
+def test_reviewed_coordinate_is_kept_unchanged(sid, coord):
+    """CAL-025 was reviewed against both OSM junction clusters and deliberately not moved."""
+    s = next(s for s in csm.REGISTRY if s.canonical_stop_id == sid)
+    assert (s.latitude, s.longitude) == coord and s.eligible
+    assert "EVIDENCE-DERIVED 2026-11-29: reviewed" in _row(sid)["verification_notes"]
+
+
+def test_asia_trust_bank_identity_finding_recorded_but_not_promoted():
+    r, s = _row("STOP-CAL-013"), next(s for s in csm.REGISTRY if s.canonical_stop_id == "STOP-CAL-013")
+    assert r["verification_status"] == "REVIEW" and not s.eligible and not r["latitude"]
+    assert r["canonical_name"] == "Asia Trust Bank"                         # not renamed on inference
+    assert "Asia United Bank" in r["verification_notes"]
+    # a hotspot on the candidate pin is never named after it
+    for d in (MR, RM):
+        assert name_hotspot(14.647737, 120.983533, d, csm.CANDIDATES).canonical_stop_id != "STOP-CAL-013"
 
 
 def test_grand_central_is_named_by_its_current_name_and_keeps_the_field_name():
