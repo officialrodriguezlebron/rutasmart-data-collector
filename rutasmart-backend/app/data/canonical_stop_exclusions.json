@@ -1,0 +1,21 @@
+{
+  "description": "VERIFIED canonical stops excluded from hotspot naming by the independent coordinate audit (docs/HOTSPOT_COORDINATE_AUDIT.md). The registry row itself is not edited; its coordinate is simply never used to name a hotspot until the discrepancy is resolved.",
+  "audit_date": "2026-11-29",
+  "excluded": [
+    {
+      "canonical_stop_id": "STOP-MNL-020",
+      "canonical_name": "Quezon Blvd. / P. Paredes Intersection",
+      "reason": "Coordinate does not sit at the named junction: OpenStreetMap places it 3 m from P. Paredes Street but 292 m from the nearest Quezon Boulevard segment, and the two streets do not cross within 300 m. Coordinate source is a Google-derived intersection with no earlier pin to cross-check (MEDIUM). Not corrected here; needs a field or manual check."
+    },
+    {
+      "canonical_stop_id": "STOP-VAL-029",
+      "canonical_name": "Bread of Life",
+      "reason": "Not independently confirmed: no OpenStreetMap feature named 'Bread of Life' within 400 m, and the nearest place of worship is a different church 224 m away. The coordinate comes from one Google Places match only. No contradiction was found, but hotspot names require independent confirmation. Not corrected here; needs a field or manual check."
+    },
+    {
+      "canonical_stop_id": "STOP-MAL-002",
+      "canonical_name": "CDC Manufacturing",
+      "reason": "Not independently confirmed: no OpenStreetMap feature named CDC or Manufacturing within 300 m. The coordinate comes from one Google Places match only. No contradiction was found, but hotspot names require independent confirmation. Not corrected here; needs a field or manual check."
+    }
+  ]
+}

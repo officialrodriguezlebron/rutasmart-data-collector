@@ -65,12 +65,11 @@ from app.analytics.schemas import (
     SilhouetteResultOut,
     DaviesBouldinResultOut,
     GroundTruthMatchOut,
-    FieldStopMatchOut,
+    CanonicalStopMatchOut,
 )
-from app.analytics.field_stop_match import (
-    match_cluster as _match_field_stop,
+from app.analytics.canonical_stop_match import (
+    name_clusters as _name_clusters,
     resolve_direction as _resolve_direction,
-    resolve_contested as _resolve_contested,
 )
 
 # Every route on this router is ADMIN-only. The dependency is attached to the
@@ -153,23 +152,21 @@ def _fetch_points_bulk(trip_ids: list[str], db: Session) -> dict[str, list[GPSPo
     return grouped
 
 
-def _attach_field_stops(clusters_out, raw_clusters, direction):
-    """Attach the optional nearest-field-stop label to serialized clusters.
+def _attach_canonical_names(clusters_out, raw_clusters, direction):
+    """Attach the verified-canonical-stop label to serialized clusters.
 
-    Additive only: every original cluster field is left exactly as it was and
-    only `field_stop_match` is set. `direction` must be a single concrete
-    direction — a mixed selection yields an `unmatched` label rather than a
-    comparison against the opposite direction's stops.
+    Additive only: every original cluster field (id, centroid, counts,
+    occupancy, load factor, tier, period) is left exactly as it was and only
+    `canonical_stop_match` is set. The canonical coordinate decides the name;
+    it never replaces the centroid. A mixed-direction selection is labelled
+    only from stops that serve BOTH directions.
 
     This has nothing to do with GROUND_TRUTH_STOPS, the 70-stop evaluation,
     recall/precision/F1, or the published passenger zones.
     """
-    matches = _resolve_contested([
-        _match_field_stop(raw.centroid_lat, raw.centroid_lon, direction)
-        for raw in raw_clusters
-    ])
+    matches = _name_clusters(raw_clusters, direction)
     for out, m in zip(clusters_out, matches):
-        out.field_stop_match = FieldStopMatchOut(**m.to_dict())
+        out.canonical_stop_match = CanonicalStopMatchOut(**m.to_dict())
     return clusters_out
 
 
@@ -269,7 +266,7 @@ def run_merged_analytics(
         "load_factor_pct": c.load_factor_pct,
         "noise_ratio_pct": c.noise_ratio_pct,
     }) for c in dbscan_raw["clusters"]]
-    _attach_field_stops(clusters_out, dbscan_raw["clusters"], direction)
+    _attach_canonical_names(clusters_out, dbscan_raw["clusters"], direction)
 
     dbscan = DBSCANResult(
         trip_id=label, clusters=clusters_out,
@@ -384,7 +381,7 @@ def run_merged_compare(
         "demand_tier": c.demand_tier, "peak_period": c.peak_period,
         "load_factor_pct": c.load_factor_pct, "noise_ratio_pct": c.noise_ratio_pct,
     }) for c in vanilla_raw["clusters"]]
-    _attach_field_stops(vanilla_clusters, vanilla_raw["clusters"], direction)
+    _attach_canonical_names(vanilla_clusters, vanilla_raw["clusters"], direction)
     vanilla = DBSCANResult(
         trip_id=label, clusters=vanilla_clusters,
         noise_ratio=vanilla_raw["noise_ratio"], eps_m=vanilla_raw["eps_m"],
@@ -401,7 +398,7 @@ def run_merged_compare(
         "demand_tier": c.demand_tier, "peak_period": c.peak_period,
         "load_factor_pct": c.load_factor_pct, "noise_ratio_pct": c.noise_ratio_pct,
     }) for c in kalman_raw["clusters"]]
-    _attach_field_stops(kalman_clusters, kalman_raw["clusters"], direction)
+    _attach_canonical_names(kalman_clusters, kalman_raw["clusters"], direction)
     kalman = DBSCANResult(
         trip_id=label, clusters=kalman_clusters,
         noise_ratio=kalman_raw["noise_ratio"], eps_m=kalman_raw["eps_m"],
@@ -418,7 +415,7 @@ def run_merged_compare(
         "demand_tier": c.demand_tier, "peak_period": c.peak_period,
         "load_factor_pct": c.load_factor_pct, "noise_ratio_pct": c.noise_ratio_pct,
     }) for c in wraw["clusters"]]
-    _attach_field_stops(wclusters, wraw["clusters"], direction)
+    _attach_canonical_names(wclusters, wraw["clusters"], direction)
     weighted = DBSCANResult(
         trip_id=label, clusters=wclusters,
         noise_ratio=wraw["noise_ratio"], eps_m=wraw["eps_m"],
@@ -1216,7 +1213,7 @@ def run_all_analytics(
         "load_factor_pct": c.load_factor_pct,
         "noise_ratio_pct": c.noise_ratio_pct,
     }) for c in dbscan_raw["clusters"]]
-    _attach_field_stops(clusters_out, dbscan_raw["clusters"], trip.direction)
+    _attach_canonical_names(clusters_out, dbscan_raw["clusters"], trip.direction)
 
     dbscan = DBSCANResult(
         trip_id=trip_id,
