@@ -143,10 +143,29 @@ def run_heavy(compute: Callable[[], object], db=None):
         heavy_slots.release()
 
 
-def cached_heavy(key: tuple, compute: Callable[[], object], db=None):
+def cached_heavy(key: tuple, compute: Callable[[], object], db=None, request=None):
     """Cached result for ``key``, computing at most once at a time per key."""
-    value, _hit = analytics_cache.get(key, lambda: run_heavy(compute, db))
+    value, hit = analytics_cache.get(key, lambda: run_heavy(compute, db))
+    mark_cache(request, CACHE_HIT if hit else CACHE_MISS)
     return value
+
+
+# ── Cache outcome, for the request log and the X-Cache header (R6) ──────────
+CACHE_HIT, CACHE_MISS, CACHE_BYPASS = "HIT", "MISS", "BYPASS"
+
+
+def mark_cache(request, outcome: str) -> None:
+    """Record this request's cache outcome on ``request.state``.
+
+    Read by the request middleware in app/main.py, which logs it and, for
+    HIT/MISS, sends it as X-Cache. Only the decorated (admin-only)
+    analytics endpoints call this, so public endpoints never carry cache
+    information. Set only after the computation returns: a request that
+    ends in an error records nothing, since errors are never cached.
+    """
+    state = getattr(request, "state", None)
+    if state is not None:
+        state.analytics_cache = outcome
 
 
 def cached_analytics(name: str, version: Callable[..., Optional[tuple]]):
@@ -170,10 +189,13 @@ def cached_analytics(name: str, version: Callable[..., Optional[tuple]]):
             # starving unrelated endpoints. The endpoint reconnects on its
             # first query; the version reads above loaded nothing it reuses.
             _release_connection(db)
+            request = kwargs.get("request")
             if ver is None:
-                return run_heavy(lambda: fn(*args, **kwargs), db)
+                result = run_heavy(lambda: fn(*args, **kwargs), db)
+                mark_cache(request, CACHE_BYPASS)
+                return result
             key = (name, tuple(sorted(params.items())), ver)
-            return cached_heavy(key, lambda: fn(*args, **kwargs), db)
+            return cached_heavy(key, lambda: fn(*args, **kwargs), db, request)
         wrapper._analytics_cache_name = name
         return wrapper
     return deco

@@ -3,12 +3,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
 from app.rate_limit import (
-    ADMIN_HEAVY_LIMIT, api_identity, api_limits_disabled, limiter, rate_limit_exceeded_handler,
+    ADMIN_HEAVY_LIMIT, HEAVY_ANALYTICS_LIMIT, api_identity, api_limits_disabled, limiter,
+    rate_limit_exceeded_handler,
 )
+from app.analytics_cache import CACHE_HIT, CACHE_MISS
 from app.public_live import get_live_route_cached
 from sqlalchemy.orm import Session
 from datetime import datetime
-import os, csv, io, uuid, logging, secrets, time
+import os, csv, io, re, uuid, logging, secrets, time
 
 from app.database import engine, Base, get_db
 from app.models.trip import Trip, TripStatusEnum
@@ -91,17 +93,60 @@ def _api_key_required(request: Request) -> bool:
     return True
 
 
+# ── Request IDs and the request log (R6) ─────────────────────────────────────
+# Every response carries X-Request-ID. A caller-supplied X-Request-ID is kept
+# only if it is a plain token (letters, digits, . _ -, 8-64 chars), so it can
+# never inject anything into the log line; otherwise a fresh one is made.
+#
+# One line per request, key=value:
+#   request_id  method  route (the route template, e.g. /trip/end-trip/{trip_id},
+#   or the raw path when no route matched)  status  duration_ms  cache
+# cache is HIT / MISS / BYPASS for the cached analytics endpoints and "-"
+# elsewhere. Nothing else is logged: no query string, headers, API key,
+# token, request body or GPS payload.
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
+
+
+def _request_id(request: Request) -> str:
+    incoming = (request.headers.get("x-request-id") or "").strip()
+    return incoming if _REQUEST_ID_RE.match(incoming) else uuid.uuid4().hex
+
+
+_UNSAFE_LOG_CHARS = re.compile(r"[^!-~]")
+
+
+def _route_label(request: Request) -> str:
+    route = request.scope.get("route")
+    template = getattr(route, "path", None)
+    if template:
+        return template
+    # No route matched: the raw path is whatever the caller sent (decoded),
+    # so keep it printable and short; it can never break the log line.
+    return _UNSAFE_LOG_CHARS.sub("?", request.url.path)[:200]
+
+
+def _log_request(request: Request, status: int, start: float) -> None:
+    logger.info(
+        "request_id=%s method=%s route=%s status=%d duration_ms=%.1f cache=%s",
+        request.state.request_id, request.method, _route_label(request), status,
+        (time.perf_counter() - start) * 1000,
+        getattr(request.state, "analytics_cache", None) or "-",
+    )
+
+
 @app.middleware("http")
 async def request_logger_and_api_key(request: Request, call_next):
     start = time.perf_counter()
+    request.state.request_id = rid = _request_id(request)
     if _api_key_required(request):
         client_key = request.headers.get("X-API-Key", "")
         # compare_digest on bytes: constant-time, and tolerant of non-ASCII
         # header values that would make a str comparison raise.
         if not secrets.compare_digest(client_key.encode("utf-8"),
                                       API_KEY.encode("utf-8")):
-            logger.warning("Rejected request — invalid API key | path=%s ip=%s",
-                           request.url.path, request.client.host if request.client else "?")
+            logger.warning("Rejected request — invalid API key | path=%s ip=%s request_id=%s",
+                           request.url.path, request.client.host if request.client else "?",
+                           rid)
             # Returned, not raised. An HTTPException raised inside
             # BaseHTTPMiddleware bypasses FastAPI's exception handlers and
             # surfaces to the client as a 500; returning the response here
@@ -109,11 +154,18 @@ async def request_logger_and_api_key(request: Request, call_next):
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Missing or invalid API key."},
+                headers={"X-Request-ID": rid},
             )
-    response = await call_next(request)
-    elapsed_ms = (time.perf_counter() - start) * 1000
-    logger.info("%s %s → %d  (%.1fms)",
-                request.method, request.url.path, response.status_code, elapsed_ms)
+    try:
+        response = await call_next(request)
+    except Exception:
+        _log_request(request, 500, start)   # the traceback is logged by the handler below
+        raise
+    response.headers["X-Request-ID"] = rid
+    cache = getattr(request.state, "analytics_cache", None)
+    if cache in (CACHE_HIT, CACHE_MISS):
+        response.headers["X-Cache"] = cache
+    _log_request(request, response.status_code, start)
     return response
 
 
@@ -130,15 +182,27 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
     allow_headers=["*"],
+    # The frontend (Vercel) and this API (Railway) are different origins, so
+    # browser code can read only CORS-safelisted response headers unless they
+    # are listed here. Retry-After drives the GPS queue's and the GET retry's
+    # waits; X-Request-ID lets a reported error be matched to its log line;
+    # X-Cache is sent only by the admin analytics endpoints.
+    expose_headers=["Retry-After", "X-Request-ID", "X-Cache"],
 )
 
 
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
-    logger.exception("Unhandled exception | path=%s", request.url.path)
+    # The request middleware has already assigned (and, on the way out,
+    # logged) this request's ID; reuse it so the response and both log lines
+    # carry the same one. Only if the failure happened before that middleware
+    # ran is a new ID made here, and it is the one logged below.
+    rid = getattr(request.state, "request_id", None) or uuid.uuid4().hex
+    logger.exception("Unhandled exception | path=%s request_id=%s", request.url.path, rid)
     return JSONResponse(
         status_code=500,
         content={"detail": "An internal server error occurred. Check server logs."},
+        headers={"X-Request-ID": rid},
     )
 
 
@@ -338,11 +402,16 @@ def delete_trip(trip_id: str, db: Session = Depends(get_db)):
 
 @app.post("/admin/import", tags=["Admin"],
           dependencies=[Depends(require_role("ADMIN"))])
-async def import_trip_csv(file: UploadFile = File(...), db: Session = Depends(get_db)):
+@limiter.limit(HEAVY_ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+async def import_trip_csv(request: Request, file: UploadFile = File(...),
+                          db: Session = Depends(get_db)):
     """Import a trip and its GPS logs from a CSV file.
 
     ADMIN only. This inserts rows directly into trips and gps_logs, so an
     unauthenticated caller could otherwise fabricate research data.
+
+    Limited per signed-in user (HEAVY_ANALYTICS_RATE_LIMIT_PER_MINUTE): it
+    parses the whole file and writes thousands of rows in one request.
     """
     if not file.filename.endswith(".csv"):
         raise HTTPException(status_code=400, detail="File must be a CSV")

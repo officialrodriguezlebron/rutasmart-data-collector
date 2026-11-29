@@ -12,13 +12,20 @@ from app.security import require_role
 
 logger  = logging.getLogger(__name__)
 router  = APIRouter(prefix="/trip", tags=["Trip Management"])
-from app.rate_limit import limiter  # one shared instance; see app/rate_limit.py
+from app.rate_limit import api_identity, limiter  # one shared instance; see app/rate_limit.py
+
+# Keyed by the signed-in user, not the client address. Behind the hosting
+# proxy every conductor arrives from the same address, so an IP key made
+# this one 10/minute bucket for the whole fleet. Both routes require a role,
+# so a real caller always has a token; without one, api_identity falls back
+# to the address. Same 10/minute, always on (not behind an off switch).
+TRIP_LIMIT = "10/minute"
 
 
 # 🔹 START TRIP
 @router.post("/start-trip", response_model=TripStartResponse,
              dependencies=[Depends(require_role("CONDUCTOR", "ADMIN"))])
-@limiter.limit("10/minute")
+@limiter.limit(TRIP_LIMIT, key_func=api_identity)
 def start_trip(body: TripStartRequest, request: Request, db: Session = Depends(get_db)):
 
     # 1️⃣ Prevent impossible occupancy
@@ -77,7 +84,7 @@ def start_trip(body: TripStartRequest, request: Request, db: Session = Depends(g
 # 🔹 END TRIP
 @router.post("/end-trip/{trip_id}",
              dependencies=[Depends(require_role("CONDUCTOR", "ADMIN"))])
-@limiter.limit("10/minute")
+@limiter.limit(TRIP_LIMIT, key_func=api_identity)
 def end_trip(trip_id: str, request: Request, db: Session = Depends(get_db)):
 
     trip = db.query(Trip).filter(Trip.trip_id == trip_id).first()

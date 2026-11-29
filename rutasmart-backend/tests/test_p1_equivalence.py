@@ -6,6 +6,7 @@ verbatim. Input: tests/_real_fixture.py (35,326 real coordinates split into
 their recording sessions). Both run against the same in-memory SQLite
 database; nothing touches PostgreSQL or the network.
 """
+import functools
 import inspect
 
 import pytest
@@ -22,6 +23,8 @@ DIRS = ["MALANDAY-RECTO", "RECTO-MALANDAY"]
 new_preview = inspect.unwrap(new.preview_stop_zones)          # no cache, no limiter
 new_recs = inspect.unwrap(new.get_stop_zone_recommendations)
 new_actions = inspect.unwrap(new.get_action_items)
+# publish now carries a slowapi limit (R2); call the endpoint below it.
+new_publish = functools.partial(inspect.unwrap(new.publish_stop_zones), request=None)
 
 
 @pytest.fixture(scope="module")
@@ -69,14 +72,14 @@ def test_publish_writes_identical_zones(real_db):
         return out, zone_rows(real_db)
 
     before = publish(old.publish_stop_zones)
-    after = publish(new.publish_stop_zones)
+    after = publish(new_publish)
     assert after == before
     assert len(before[1]) > 0
 
 
 def test_recommendations_match(real_db):
-    new.publish_stop_zones(route_id="MR-001", direction=DIRS[0], db=real_db)
-    new.publish_stop_zones(route_id="MR-001", direction=DIRS[1], db=real_db)
+    new_publish(route_id="MR-001", direction=DIRS[0], db=real_db)
+    new_publish(route_id="MR-001", direction=DIRS[1], db=real_db)
     for d in DIRS:
         before = old.get_stop_zone_recommendations(route_id="MR-001", direction=d, db=real_db)
         after = new_recs(request=None, route_id="MR-001", direction=d, db=real_db)
@@ -85,8 +88,8 @@ def test_recommendations_match(real_db):
 
 
 def test_action_items_match_and_stop_scaling(real_db):
-    new.publish_stop_zones(route_id="MR-001", direction=DIRS[0], db=real_db)
-    new.publish_stop_zones(route_id="MR-001", direction=DIRS[1], db=real_db)
+    new_publish(route_id="MR-001", direction=DIRS[0], db=real_db)
+    new_publish(route_id="MR-001", direction=DIRS[1], db=real_db)
     before, n_old = count_statements(real_db, lambda: old.get_action_items(db=real_db))
     after, n_new = count_statements(real_db, lambda: new_actions(request=None, db=real_db))
     strip = lambda r: {k: v for k, v in r.items() if k != "generated_at"}

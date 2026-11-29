@@ -31,8 +31,12 @@ from typing import Any, Dict, List, Optional
 
 import joblib
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.orm import Session
 
+from app.analytics_cache import run_heavy
+from app.database import get_db
+from app.rate_limit import HEAVY_ANALYTICS_LIMIT, api_identity, api_limits_disabled, limiter
 from app.security import require_role
 from pydantic import BaseModel
 
@@ -154,8 +158,55 @@ router = APIRouter(prefix="/api/clusters", tags=["ML-Random-Forest"],
                    dependencies=[Depends(require_role("ADMIN"))])
 
 
+def _pooled_points(trips, db) -> list:
+    """GPS points of ``trips``, pooled for DBSCAN, in one query (R9).
+
+    Replaces one log query per trip. The points are the same objects built
+    the same way, in the same sequence: trips in the order the trip query
+    returned them, and within each trip the logs in insertion order (log
+    id). DBSCAN is sensitive to input order, so the order is explicit. The
+    old per-trip query had no ORDER BY, so its order was whatever the
+    database returned, which for the append-only gps_logs table is insertion
+    order; this is the same decision P1-7 made for publish and preview.
+    No quality filter, exactly as before.
+    """
+    from app.models.gps_log import GPSLog
+    from app.analytics.algorithms import GPSPoint
+
+    ids = [t.trip_id for t in trips]
+    by_trip = {tid: [] for tid in ids}
+    for log in (db.query(GPSLog)
+                .filter(GPSLog.trip_id.in_(ids))
+                .order_by(GPSLog.id.asc())
+                .all()):
+        bucket = by_trip.get(log.trip_id)
+        if bucket is not None:
+            bucket.append(log)
+
+    all_points: List[GPSPoint] = []
+    for trip in trips:
+        for log in by_trip[trip.trip_id]:
+            all_points.append(GPSPoint(
+                log_id=str(log.log_id),
+                trip_id=log.trip_id,
+                latitude=float(log.latitude),
+                longitude=float(log.longitude),
+                accuracy=float(log.accuracy),
+                gps_quality_flag=str(
+                    log.gps_quality_flag.value
+                    if hasattr(log.gps_quality_flag, "value")
+                    else log.gps_quality_flag
+                ),
+                occupancy_count=int(log.occupancy_count),
+                timestamp=log.timestamp,
+            ))
+    return all_points
+
+
 @router.post("/ml-random-forest", response_model=RFResult)
-def run_ml_random_forest(body: RFRequest) -> RFResult:
+@limiter.limit(HEAVY_ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+def run_ml_random_forest(request: Request, body: RFRequest,
+                         db: Session = Depends(get_db)) -> RFResult:
     """
     Random Forest stop classifier — 4th algorithm variant.
 
@@ -163,6 +214,10 @@ def run_ml_random_forest(body: RFRequest) -> RFResult:
     Random Forest to keep only clusters that are genuine bus stops.
     Supply trip_id for single-trip analysis, direction for all COMPLETED
     trips in one corridor, or omit both for all COMPLETED trips.
+
+    Limited per signed-in user (HEAVY_ANALYTICS_RATE_LIMIT_PER_MINUTE) and
+    run under the shared analytics concurrency cap, like the other
+    DBSCAN-backed endpoints.
     """
     # ── Load artefacts (lazy, cached after first call) ────────────────────────
     try:
@@ -171,12 +226,13 @@ def run_ml_random_forest(body: RFRequest) -> RFResult:
     except (FileNotFoundError, RuntimeError) as exc:
         raise HTTPException(status_code=503, detail=str(exc))
 
-    from app.database import SessionLocal
-    from app.models.gps_log import GPSLog
-    from app.models.trip import Trip, TripStatusEnum
-    from app.analytics.algorithms import GPSPoint, run_dbscan
+    return run_heavy(lambda: _classify(body, db), db)
 
-    db = SessionLocal()
+
+def _classify(body: RFRequest, db) -> RFResult:
+    from app.models.trip import Trip, TripStatusEnum
+    from app.analytics.algorithms import run_dbscan
+
     try:
         trips_q = db.query(Trip).filter(Trip.status == TripStatusEnum.COMPLETED)
         if body.trip_id:
@@ -191,25 +247,8 @@ def run_ml_random_forest(body: RFRequest) -> RFResult:
         cap       = trips[0].official_capacity or 26
         direction = trips[0].direction
 
-        # ── Pool GPS points ───────────────────────────────────────────────────
-        all_points: List[GPSPoint] = []
-        for trip in trips:
-            logs = db.query(GPSLog).filter(GPSLog.trip_id == trip.trip_id).all()
-            for log in logs:
-                all_points.append(GPSPoint(
-                    log_id=str(log.log_id),
-                    trip_id=log.trip_id,
-                    latitude=float(log.latitude),
-                    longitude=float(log.longitude),
-                    accuracy=float(log.accuracy),
-                    gps_quality_flag=str(
-                        log.gps_quality_flag.value
-                        if hasattr(log.gps_quality_flag, "value")
-                        else log.gps_quality_flag
-                    ),
-                    occupancy_count=int(log.occupancy_count),
-                    timestamp=log.timestamp,
-                ))
+        # ── Pool GPS points (one query) ───────────────────────────────────────
+        all_points = _pooled_points(trips, db)
 
         if not all_points:
             raise HTTPException(status_code=404, detail="No GPS logs found for selected trips.")
@@ -294,8 +333,6 @@ def run_ml_random_forest(body: RFRequest) -> RFResult:
     except Exception as exc:
         logger.error("ml-random-forest endpoint error: %s", exc, exc_info=True)
         raise HTTPException(status_code=500, detail=f"Internal error: {exc}")
-    finally:
-        db.close()
 
 
 @router.get("/ml-status", tags=["ML-Random-Forest"])

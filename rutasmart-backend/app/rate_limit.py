@@ -80,7 +80,8 @@ GPS_RATE_LIMIT_ENABLED = _env_bool("GPS_RATE_LIMIT_ENABLED", True)
 # hard-coded before, so behaviour is unchanged unless the env says otherwise.
 #   ANALYTICS            per-trip reads (logs, quality, dbscan, ...)    20/min
 #   ANALYTICS_RUN_ALL    per-trip run-all, overlap                       10/min
-#   HEAVY_ANALYTICS      merged, sensitivity, evaluate                    5/min
+#   HEAVY_ANALYTICS      merged, sensitivity, evaluate; and (hardening
+#                        R2-R4) publish-stops, ml-random-forest, import    5/min
 #   ADMIN_HEAVY          recommendations, action-items, preview-stops,
 #                        aggregate: previously unlimited                 20/min
 API_RATE_LIMIT_ENABLED = _env_bool("API_RATE_LIMIT_ENABLED", True)

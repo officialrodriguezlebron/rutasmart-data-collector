@@ -6,7 +6,8 @@ import { createSharedRequest } from "../utils/sharedRequest";
 import { createApiCache } from "../utils/apiCache";
 import { MERGED_TRIP_LIMIT } from "../utils/corridorSelection";
 import {
-  DEFAULT_TIMEOUT_MS, isCancel, isTimeout, retryDelayMs, timeoutFor, timeoutMessage,
+  DEFAULT_TIMEOUT_MS, fetchWithTimeout, isCancel, isTimeout, retryDelayMs, timeoutFor,
+  timeoutMessage,
 } from "../utils/httpRetry";
 
 const API = axios.create({
@@ -98,7 +99,10 @@ export function protectedHeaders(extra = {}) {
 
 /** fetch() for protected endpoints: attaches auth headers, handles 401. */
 export async function protectedFetch(url, options = {}) {
-  const res = await fetch(url, {
+  // Nothing calls this at present; it keeps the axios default timeout so a
+  // future caller cannot hang forever.
+  const res = await fetchWithTimeout(url, {
+    timeoutMs: DEFAULT_TIMEOUT_MS,
     ...options,
     headers: protectedHeaders(options.headers || {}),
   });
@@ -259,8 +263,11 @@ export const getStopZoneRecommendations = (routeId, direction) =>
  */
 export const getPublicStopZones = (routeId, direction) =>
   cached(`stopzones:${routeId}:${direction}`, () =>
-    fetch(`${import.meta.env.VITE_API_URL}/public/route/${routeId}/stop-zones?direction=${encodeURIComponent(direction)}`)
-      .then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); }),
+    // 10 s timeout (R7); a timeout rejects, so nothing is cached and the
+    // next request simply tries again.
+    fetchWithTimeout(`${import.meta.env.VITE_API_URL}/public/route/${routeId}/stop-zones?direction=${encodeURIComponent(direction)}`, {
+      read: (r) => { if (!r.ok) throw new Error(r.status); return r.json(); },
+    }),
   { ttlMs: 60000 });
 
 export const getActionItems = () => API.get("/admin/action-items");
