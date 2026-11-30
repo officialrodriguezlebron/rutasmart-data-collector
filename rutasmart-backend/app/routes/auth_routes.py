@@ -377,3 +377,51 @@ def get_conductors(db: Session = Depends(get_db)):
         }
         for u in conductors
     ]
+
+
+# ── Remove a conductor's access (deactivation; history is kept) ─────────────
+
+@router.post("/conductors/{employee_id}/deactivate", tags=["Authentication"],
+             dependencies=[Depends(require_role("ADMIN"))])
+def deactivate_conductor(employee_id: str, body: dict, db: Session = Depends(get_db)):
+    """Remove one conductor's access. ADMIN only.
+
+    The account row is kept and marked inactive, so:
+      * conductor login refuses it (login requires is_active);
+      * every token already issued to it is refused (security.require_role);
+      * the admin roster shows it as removed, not active.
+    Trips and GPS readings never reference the account row (a trip stores the
+    device id and the jeep code), so no history is changed; the response
+    reports the history that stays associated with the jeep code.
+
+    The body must repeat the employee ID (confirm_employee_id) and give the
+    jeep code on the account (jeep_code); a mismatch changes nothing (409).
+    Idempotent. Vehicle and trip records are not modified.
+    """
+    from app.models.gps_log import GPSLog
+    from app.models.trip import Trip
+
+    emp = employee_id.strip()
+    user = db.query(User).filter(User.employee_id == emp, User.role == UserRole.CONDUCTOR).first()
+    if user is None:
+        raise HTTPException(status_code=404, detail="No conductor account with that employee ID.")
+    confirm = str((body or {}).get("confirm_employee_id", "")).strip()
+    jeep = str((body or {}).get("jeep_code", "")).strip()
+    if confirm != emp or jeep != (user.jeep_code or ""):
+        raise HTTPException(
+            status_code=409,
+            detail="Confirmation does not match the employee ID and jeep code of this account. "
+                   "Nothing was changed.")
+    was_active = bool(user.is_active)
+    user.is_active = False
+    db.commit()
+    trips = db.query(Trip).filter(Trip.jeep_code == user.jeep_code).count() if user.jeep_code else 0
+    readings = (db.query(GPSLog).join(Trip, Trip.trip_id == GPSLog.trip_id)
+                .filter(Trip.jeep_code == user.jeep_code).count()) if user.jeep_code else 0
+    return {
+        "employee_id": user.employee_id,
+        "jeep_code": user.jeep_code,
+        "was_active": was_active,
+        "is_active": False,
+        "history_retained": {"trips_with_this_jeep_code": trips, "gps_readings_on_those_trips": readings},
+    }

@@ -599,3 +599,35 @@
   /* Filters stay thumb-sized. */
   .pd-dir-btn { min-height: 44px; }
 }
+
+/* Demo bar: says what the purple marker is, and turns it off. */
+.pd-demo-bar {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 8px 12px; border-radius: 12px;
+  background: rgba(196, 167, 255, 0.10); border: 1px dashed rgba(196, 167, 255, 0.45);
+  font-size: 12.5px; line-height: 1.45; color: rgba(255, 255, 255, 0.86);
+}
+.pd-demo-text { flex: 1 1 220px; }
+.pd-demo-btn {
+  min-height: 40px; padding: 6px 14px; border-radius: 999px; cursor: pointer;
+  font: inherit; font-weight: 700; color: #e9ddff;
+  background: rgba(40, 18, 70, 0.8); border: 1px solid rgba(196, 167, 255, 0.6);
+}
+.pd-demo-btn:focus-visible, .pd-dir-btn:focus-visible { outline: 2px solid #7cc4fa; outline-offset: 2px; }
+
+/* Safe areas (notched phones, PWA standalone, WebView). */
+.pd-content { padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
+.pd-header { padding-top: env(safe-area-inset-top, 0px); }
+
+/* Touch screens of any width (landscape phones, tablets): thumb-sized targets. */
+@media (pointer: coarse) {
+  .pd-dir-btn, .pd-demo-btn { min-height: 44px; }
+}
+
+/* Phones: the direction chips are one compact row (scrolling sideways if it
+   must), so the map starts near the top of the first screen. */
+@media (max-width: 760px) {
+  .pd-dir-filter { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+  .pd-dir-filter::-webkit-scrollbar { display: none; }
+  .pd-dir-btn { flex: none; white-space: nowrap; padding: 8px 12px; font-size: 13px; }
+}

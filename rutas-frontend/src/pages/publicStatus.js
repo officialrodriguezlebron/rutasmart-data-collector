@@ -50,15 +50,23 @@ export const DIR_LABEL = {
 };
 
 /**
- * How old an update may be before the position stops being trustworthy.
+ * Freshness: how old a jeepney's position is, and what the page may claim.
  *
- * Conductor devices log every few seconds and the page polls every five,
- * so a minute without a fix means something is wrong — a dropped signal, a
- * backgrounded app, a dead battery. The vehicle stays on the map at its
- * last known place, clearly marked, because "it was here a moment ago" is
- * still useful; claiming it is there now would not be.
+ * The server measures each position's age from when the reading was TAKEN
+ * (GPS fix time, else receipt) against ITS OWN clock, and classifies it
+ * (app/public_live.py):
+ *   live     <= 90 s    shown as the current position
+ *   stale    <= 10 min  shown at its last known place, marked "last seen"
+ *   offline  older      an active trip that stopped reporting; listed as
+ *                       "not reporting", never drawn as a position
+ * Between polls the page ages that server value by the time elapsed on THIS
+ * device since the response arrived, so a wrong phone clock cannot make an
+ * old position look current. Older backends without `age_s` fall back to
+ * the timestamp.
  */
-export const STALE_AFTER_MS = 60_000;
+export const LIVE_MAX_AGE_S = 90;
+export const STALE_MAX_AGE_S = 600;
+export const STALE_AFTER_MS = LIVE_MAX_AGE_S * 1000;
 
 function parseStamp(iso) {
   if (!iso) return null;
@@ -66,14 +74,37 @@ function parseStamp(iso) {
   return Number.isFinite(ms) ? ms : null;
 }
 
-export function ageMs(j, now = Date.now()) {
+/**
+ * Age in ms now. `receivedAt` is when this device got the poll that
+ * carried `j` (performance-independent: Date.now() differences only).
+ */
+export function ageMs(j, now = Date.now(), receivedAt = null) {
+  if (Number.isFinite(j?.age_s) && Number.isFinite(receivedAt)) {
+    return j.age_s * 1000 + Math.max(0, now - receivedAt);
+  }
   const ms = parseStamp(j?.last_updated);
-  return ms == null ? null : now - ms;
+  return ms == null ? null : Math.max(0, now - ms);
 }
 
-export function isStale(j, now = Date.now()) {
-  const age = ageMs(j, now);
-  return age != null && age > STALE_AFTER_MS;
+/** "live" | "stale" | "offline" for a jeepney right now. */
+export function freshnessOf(j, now = Date.now(), receivedAt = null, rule = null) {
+  const liveS = rule?.live_max_age_s ?? LIVE_MAX_AGE_S;
+  const staleS = rule?.stale_max_age_s ?? STALE_MAX_AGE_S;
+  const age = ageMs(j, now, receivedAt);
+  if (age == null) return "offline";
+  if (age <= liveS * 1000) return "live";
+  if (age <= staleS * 1000) return "stale";
+  return "offline";
+}
+
+export function isStale(j, now = Date.now(), receivedAt = null) {
+  return freshnessOf(j, now, receivedAt) !== "live";
+}
+
+/** Text safe to place inside HTML built for Leaflet popups and pins. */
+export function escapeHtml(v) {
+  return String(v ?? "").replace(/[&<>"']/g, (c) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
 /**
@@ -90,6 +121,16 @@ export function hasPosition(j) {
   if (lat === 0 && lon === 0) return false;
   if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return false;
   return true;
+}
+
+/** "12 seconds ago" from an age in ms (see ageMs). */
+export function agoText(age) {
+  if (age == null) return "—";
+  const s = Math.floor(age / 1000);
+  if (s < 5) return "just now";
+  if (s < 60) return `${s} seconds ago`;
+  if (s < 3600) return `${Math.floor(s / 60)} minute${Math.floor(s / 60) === 1 ? "" : "s"} ago`;
+  return `${Math.floor(s / 3600)} hour${Math.floor(s / 3600) === 1 ? "" : "s"} ago`;
 }
 
 export function timeAgo(iso, now = Date.now()) {

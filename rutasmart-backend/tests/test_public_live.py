@@ -87,8 +87,16 @@ def db():
 
 @pytest.mark.parametrize("route", ["MR-001", "mr 001", "MR_001", "OTHER-9", "NOPE"])
 def test_grouped_query_matches_per_trip_implementation(db, route):
+    """Readings without a GPS fix time: same trips, same chosen reading and
+    the same fields as the original implementation; the only additions are
+    the freshness fields and the "Z" on times."""
     new = compute_live_route(route, db)
-    new.pop("polled_at")
+    for k in ("polled_at", "live_count", "stale_count", "offline_count", "freshness_rule"):
+        new.pop(k)
+    for j in new["jeepneys"]:
+        assert j.pop("freshness") in ("live", "stale", "offline")
+        j.pop("age_s")
+        j["last_updated"] = j["last_updated"][:-1] if j["last_updated"] else None   # drop "Z"
     assert new == legacy_compute(route, db)
 
 
@@ -202,3 +210,90 @@ def test_full_cache_still_answers_uncached():
         assert value == {"o": 1} and hit is False
     assert len(calls) == 3
     assert cache.get("MR-001", lambda: {"x": 1})[1] is True      # the real route stays cached
+
+
+# ── freshness and the reading that counts as "now" ───────────────────────────
+from app.public_live import LIVE_MAX_AGE_S, STALE_MAX_AGE_S, observed_at  # noqa: E402
+
+NOW = datetime(2026, 12, 1, 4, 0, 0)
+
+
+def reading(db, trip, i, *, recv_s_ago, fix_s_ago=None, lat=14.70, occ=10):
+    db.add(GPSLog(log_id=f"{trip}_r{i}", trip_id=trip, device_id="RS-TEST0001", latitude=lat,
+                  longitude=120.96, accuracy=8.0, occupancy_count=occ, over_capacity_flag=False,
+                  gps_quality_flag=GPSQualityEnum.GOOD, client_seq=i,
+                  timestamp=NOW - timedelta(seconds=recv_s_ago),
+                  gps_timestamp=None if fix_s_ago is None else NOW - timedelta(seconds=fix_s_ago)))
+
+
+@pytest.fixture
+def fresh_db():
+    with sqlite_db() as (session, _):
+        for tid, jeep in (("LIVE", "J1"), ("STALE", "J2"), ("GONE", "J3"), ("FLUSH", "J4"), ("SKEW", "J5")):
+            add_trip(session, tid, jeep=jeep)
+        add_trip(session, "DONE", status=TripStatusEnum.COMPLETED, jeep="J6")
+        reading(session, "LIVE", 0, recv_s_ago=5, fix_s_ago=6)
+        reading(session, "STALE", 0, recv_s_ago=300, fix_s_ago=301)
+        reading(session, "GONE", 0, recv_s_ago=7200, fix_s_ago=7200)        # phone died 2 h ago
+        # reconnect: newest fix at lat .705 received first, then the old queue arrives
+        reading(session, "FLUSH", 0, recv_s_ago=20, fix_s_ago=10, lat=14.705)
+        for i in range(1, 6):
+            reading(session, "FLUSH", i, recv_s_ago=4, fix_s_ago=900 - i, lat=14.60)
+        # wrong phone clock: fix claims to be an hour in the future -> use receipt time
+        reading(session, "SKEW", 0, recv_s_ago=30, fix_s_ago=-3600)
+        reading(session, "DONE", 0, recv_s_ago=1, fix_s_ago=1)               # completed: never live
+        session.commit()
+        yield session
+
+
+def test_freshness_classes_use_observation_time_and_server_clock(fresh_db):
+    out = compute_live_route("MR-001", fresh_db, now=NOW)
+    by = {j["trip_id"]: j for j in out["jeepneys"]}
+    assert by["LIVE"]["freshness"] == "live" and by["LIVE"]["age_s"] == 6.0
+    assert by["STALE"]["freshness"] == "stale"
+    assert by["GONE"]["freshness"] == "offline" and by["GONE"]["age_s"] == 7200.0
+    assert "DONE" not in by                                  # completed trips never appear
+    assert (out["live_count"], out["stale_count"], out["offline_count"]) == (3, 1, 1)
+    assert out["active_count"] == 5                          # unchanged meaning
+    assert by["LIVE"]["last_updated"].endswith("Z") and out["polled_at"].endswith("Z")
+    assert out["freshness_rule"] == {"live_max_age_s": LIVE_MAX_AGE_S, "stale_max_age_s": STALE_MAX_AGE_S}
+
+
+def test_reconnect_upload_does_not_replace_the_newest_fix(fresh_db):
+    by = {j["trip_id"]: j for j in compute_live_route("MR-001", fresh_db, now=NOW)["jeepneys"]}
+    assert by["FLUSH"]["last_lat"] == 14.705                 # not the old queued 14.60
+    assert by["FLUSH"]["freshness"] == "live" and by["FLUSH"]["age_s"] == 10.0
+
+
+def test_future_phone_clock_falls_back_to_receipt_time(fresh_db):
+    by = {j["trip_id"]: j for j in compute_live_route("MR-001", fresh_db, now=NOW)["jeepneys"]}
+    assert by["SKEW"]["age_s"] == 30.0 and by["SKEW"]["freshness"] == "live"
+
+
+def test_observed_at_rules():
+    class R:  # minimal stand-in
+        def __init__(self, fix, recv): self.gps_timestamp, self.timestamp = fix, recv
+    t = datetime(2026, 12, 1, 4, 0)
+    assert observed_at(R(None, t)) == t
+    assert observed_at(R(t - timedelta(minutes=5), t)) == t - timedelta(minutes=5)
+    assert observed_at(R(t + timedelta(seconds=30), t)) == t + timedelta(seconds=30)   # small skew ok
+    assert observed_at(R(t + timedelta(hours=1), t)) == t                              # future: receipt
+
+
+def test_many_active_jeepneys_each_appear_once_with_constant_queries(fresh_db):
+    from sqlalchemy import event
+    for k in range(12):
+        add_trip(fresh_db, f"M{k}", jeep=f"K{k}")
+        for i in range(3):
+            reading(fresh_db, f"M{k}", i, recv_s_ago=10 - i, fix_s_ago=10 - i)
+    fresh_db.commit()
+    seen = []
+    engine = fresh_db.get_bind()
+    lst = lambda *a, **k: seen.append(1)
+    event.listen(engine, "before_cursor_execute", lst)
+    try:
+        out = compute_live_route("MR-001", fresh_db, now=NOW)
+    finally:
+        event.remove(engine, "before_cursor_execute", lst)
+    ids = [j["trip_id"] for j in out["jeepneys"]]
+    assert len(ids) == len(set(ids)) == 17 and len(seen) == 2

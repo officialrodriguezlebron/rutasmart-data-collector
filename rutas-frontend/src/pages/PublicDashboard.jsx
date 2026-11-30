@@ -6,8 +6,14 @@ import LiveRouteMap from "./LiveRouteMap";
 import { createVisibilityPoller } from "../utils/visibilityPoller";
 import { fetchWithTimeout } from "../utils/httpRetry";
 import {
-  DIR_LABEL, statusFor, isStale, hasPosition, timeAgo,
+  DIR_LABEL, statusFor, hasPosition, freshnessOf, ageMs, agoText,
 } from "./publicStatus";
+import { createDemoPath, demoEnabled } from "../utils/demoJeep";
+
+const DEMO_KEY = "rutasmart_demo_jeep";
+function readStoredDemo() {
+  try { return localStorage.getItem(DEMO_KEY); } catch { return null; }
+}
 
 const API     = import.meta.env.VITE_API_URL;
 const POLL_MS = 5000;
@@ -32,7 +38,8 @@ function OccBar({ pct, color }) {
  */
 function JeepRow({ j }) {
   const st = statusFor(j);
-  const stale = isStale(j);
+  const stale = j._fresh === "stale";
+  const offline = j._fresh === "offline";
   const located = hasPosition(j);
   const over = j.occupancy > j.capacity;
   return (
@@ -49,9 +56,10 @@ function JeepRow({ j }) {
         {over && <span className="pd-row-over">{j.occupancy - j.capacity} over</span>}
       </div>
       <div className="pd-row-meta">
-        <span>Updated {timeAgo(j.last_updated)}</span>
+        <span>{offline || stale ? "Last seen" : "Updated"} {agoText(j._age)}</span>
         {!located && <span className="pd-row-flag">Waiting for location</span>}
-        {located && stale && <span className="pd-row-flag">Last update may be stale</span>}
+        {located && stale && <span className="pd-row-flag">Not current - last known place shown</span>}
+        {offline && <span className="pd-row-flag">Not reporting - not shown on the map</span>}
       </div>
     </li>
   );
@@ -66,6 +74,23 @@ export default function PublicDashboard() {
   const [mapDir,    setMapDir]    = useState("MALANDAY-RECTO");
 
   const [updating, setUpdating] = useState(false);
+  /** Device time when the current data arrived (ages server values between polls). */
+  const [receivedAt, setReceivedAt] = useState(null);
+
+  // Simulated jeepney (demonstration only; never a vehicle, never counted).
+  const demoPath = useMemo(() => createDemoPath(), []);
+  const [demoPref, setDemoPref] = useState(readStoredDemo);
+  const demoOn = demoEnabled({
+    env: import.meta.env.VITE_PUBLIC_DEMO_JEEP,
+    search: typeof window !== "undefined" ? window.location.search : "",
+    stored: demoPref,
+  });
+  const toggleDemo = () => {
+    const next = demoOn ? "off" : "on";
+    try { localStorage.setItem(DEMO_KEY, next); } catch { /* storage blocked: this visit only */ }
+    setDemoPref(next);
+  };
+  const demo = useMemo(() => ({ enabled: demoOn, path: demoPath }), [demoOn, demoPath]);
   /** Guards against a slow poll overlapping the next tick. */
   const inFlight = useRef(false);
   /** Set on unmount so a late response cannot touch state. */
@@ -87,6 +112,7 @@ export default function PublicDashboard() {
       });
       if (deadRef.current) return;
       setData(json);
+      setReceivedAt(Date.now());
       setError(null);
       setLastPoll(new Date());
     } catch (e) {
@@ -121,7 +147,15 @@ export default function PublicDashboard() {
     return () => clearInterval(t);
   }, []);
 
-  const jeepneys  = useMemo(() => data?.jeepneys || [], [data]);
+  /** Every ACTIVE trip with a reading, classified now: live / stale / offline. */
+  const all = useMemo(() => (data?.jeepneys || []).map((j) => ({
+    ...j,
+    _fresh: freshnessOf(j, nowMs, receivedAt, data?.freshness_rule),
+    _age: ageMs(j, nowMs, receivedAt),
+  })), [data, nowMs, receivedAt]);
+  /** Real jeepneys with a current or last-seen position (never the demo). */
+  const jeepneys  = useMemo(() => all.filter((j) => j._fresh !== "offline"), [all]);
+  const offlineList = useMemo(() => all.filter((j) => j._fresh === "offline"), [all]);
   const filtered  = useMemo(
     () => (dirFilter === "all" ? jeepneys : jeepneys.filter(j => j.direction === dirFilter)),
     [jeepneys, dirFilter],
@@ -131,10 +165,14 @@ export default function PublicDashboard() {
   const total     = jeepneys.length;
   const countMR   = jeepneys.filter(j => j.direction === "MALANDAY-RECTO").length;
   const countRM   = jeepneys.filter(j => j.direction === "RECTO-MALANDAY").length;
-  const available = jeepneys.filter(j => statusFor(j).key === "available").length;
-  const filling   = jeepneys.filter(j => ["near", "full"].includes(statusFor(j).key)).length;
-  const overcrowd = jeepneys.filter(j => statusFor(j).key === "over").length;
-  const staleCount = jeepneys.filter(j => isStale(j, nowMs)).length;
+  // Seat availability only from CURRENT positions: a last-seen jeepney's
+  // passenger count is as old as its position.
+  const current   = jeepneys.filter(j => j._fresh === "live");
+  const available = current.filter(j => statusFor(j).key === "available").length;
+  const filling   = current.filter(j => ["near", "full"].includes(statusFor(j).key)).length;
+  const overcrowd = current.filter(j => statusFor(j).key === "over").length;
+  const staleCount = jeepneys.filter(j => j._fresh === "stale").length;
+  const liveCount = total - staleCount;
 
   /**
    * One honest line about the feed. "LIVE" used to be a static badge that
@@ -143,7 +181,7 @@ export default function PublicDashboard() {
   const feed = error ? { key: "error", label: "Connection problem" }
     : !data ? { key: "loading", label: "Loading" }
       : updating ? { key: "updating", label: "Updating" }
-        : total === 0 ? { key: "idle", label: "No active jeepneys" }
+        : liveCount === 0 ? { key: "idle", label: total ? "No current positions" : "No real jeepneys active" }
           : { key: "live", label: "Live" };
 
   return (
@@ -171,7 +209,7 @@ export default function PublicDashboard() {
         {data && total > 0 ? (
           <div className="pd-summary">
             {[
-              { val:total,            label:"ACTIVE JEEPNEYS",    color:"#42a5f5" },
+              { val:total,            label:"REAL JEEPNEYS",      color:"#42a5f5" },
               { val:available+filling,label:"AVAILABLE / FILLING",color:"#30d158" },
               { val:overcrowd,        label:"FULL / OVERCROWDED", color:"#ff453a" },
             ].map(({ val, label, color }) => (
@@ -184,7 +222,7 @@ export default function PublicDashboard() {
         ) : data && total === 0 ? (
           <div style={{ textAlign:"center", padding:"10px 0",
             fontSize:12, color:"rgba(255,255,255,0.40)", fontWeight:600, letterSpacing:"0.3px" }}>
-            Live tracking offline — check back when conductors are active
+            No real jeepney is reporting a position right now
           </div>
         ) : null}
       </div>
@@ -199,7 +237,7 @@ export default function PublicDashboard() {
             { key: "MALANDAY-RECTO", label: "Malanday to Recto", count: countMR },
             { key: "RECTO-MALANDAY", label: "Recto to Malanday", count: countRM },
           ].map(({ key, label, count }) => (
-            <button key={key} onClick={() => setDirFilter(key)}
+            <button key={key} type="button" onClick={() => setDirFilter(key)} aria-pressed={dirFilter === key}
               className={`pd-dir-btn ${dirFilter === key ? "active" : ""}`}>
               {label}
               <span className="pd-dir-count">{count}</span>
@@ -211,7 +249,24 @@ export default function PublicDashboard() {
             A passenger wants to see where the jeepneys are before
             reading about them. The list below carries the same facts in
             text for anyone who cannot use a map. */}
-        <LiveRouteMap jeepneys={mapped} direction={dirFilter} />
+        <LiveRouteMap jeepneys={mapped} direction={dirFilter} demo={demo} />
+
+        <div className="pd-demo-bar">
+          {demoPath.ok ? (
+            <>
+              <span className="pd-demo-text">
+                {demoOn
+                  ? <>The purple <strong>DEMO</strong> marker is a simulated jeepney, shown for demonstration only. It is not a vehicle and is never counted.</>
+                  : <>The demonstration jeepney is hidden.</>}
+              </span>
+              <button type="button" className="pd-demo-btn" onClick={toggleDemo} aria-pressed={demoOn}>
+                {demoOn ? "Hide demo" : "Show demo"}
+              </button>
+            </>
+          ) : (
+            <span className="pd-demo-text">Demo unavailable: the route line could not be validated ({demoPath.reason}).</span>
+          )}
+        </div>
 
         {error && (
           <div className="pd-error">
@@ -231,17 +286,27 @@ export default function PublicDashboard() {
 
         {staleCount > 0 && (
           <div className="pd-stale-note">
-            {staleCount} jeepney{staleCount > 1 ? "s have" : " has"} not reported in over a
-            minute. The last known position is still shown, marked as possibly stale.
+            {staleCount} jeepney{staleCount > 1 ? "s have" : " has"} not reported for over
+            {" "}{data?.freshness_rule?.live_max_age_s ?? 90} seconds. Their last known place is shown
+            faded and dashed, labelled &quot;last seen&quot;.
+          </div>
+        )}
+
+        {offlineList.length > 0 && (
+          <div className="pd-stale-note">
+            {offlineList.length} active trip{offlineList.length > 1 ? "s have" : " has"} stopped
+            reporting (no update for over {Math.round((data?.freshness_rule?.stale_max_age_s ?? 600) / 60)} minutes)
+            and {offlineList.length > 1 ? "are" : "is"} not shown on the map.
           </div>
         )}
 
         {data && total === 0 && (
           <div className="pd-empty">
             <span className="pd-empty-icon">🚌</span>
-            <h3>No active jeepneys right now</h3>
-            <p>No conductor is currently recording a trip on this route.<br />
-              Jeepneys appear here within seconds of a trip starting.</p>
+            <h3>No real jeepneys active right now</h3>
+            <p>No conductor is currently reporting a position on this route.<br />
+              Real jeepneys appear here within seconds of a trip starting.
+              {demoOn && demoPath.ok && <><br />The moving DEMO marker is a simulation, not a jeepney.</>}</p>
           </div>
         )}
 

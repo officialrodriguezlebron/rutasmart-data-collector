@@ -174,6 +174,11 @@ export const loginConductor = (data) => API.post("/auth/login/conductor", data);
 export const seedUsers      = ()     => API.post("/auth/seed");
 export const createUser     = (data) => API.post("/auth/create", data);
 export const getConductors  = ()     => API.get("/auth/conductors");
+/** Remove one conductor's access (deactivation; trips and readings are kept).
+ *  The server re-checks the typed employee ID and the account's jeep code. */
+export const deactivateConductor = (employeeId, confirmEmployeeId, jeepCode) =>
+  API.post(`/auth/conductors/${encodeURIComponent(employeeId)}/deactivate`,
+    { confirm_employee_id: confirmEmployeeId, jeep_code: jeepCode ?? "" });
 
 // ── Trip management ────────────────────────────────────────────────────────
 export const startTrip = (data)   => API.post("/trip/start-trip", data);

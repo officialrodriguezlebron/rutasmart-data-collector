@@ -46,6 +46,8 @@ from typing import Callable, Optional
 
 from fastapi import Depends, Header, HTTPException
 
+from app.database import get_db
+
 logger = logging.getLogger("rutasmart.security")
 
 # Sessions last one shift. Conductors record for a working day, and admins are
@@ -248,6 +250,31 @@ def get_current_user(authorization: Optional[str] = Header(None)) -> TokenPayloa
         )
 
 
+def _reject_inactive_account(user: "TokenPayload", db) -> None:
+    """Tokens are stateless and last TOKEN_TTL_SECONDS, so deactivating an
+    account would otherwise leave its existing tokens working until they
+    expire. A token whose account row EXISTS and is inactive is refused here,
+    on every role-checked request (one primary-key lookup).
+
+    A token with no account row is left as before (tokens are also issued by
+    tests and local tools without a row); account removal therefore
+    deactivates the row rather than deleting it.
+    Called directly (not through FastAPI) `db` is the Depends marker; the
+    check is then skipped, which keeps the dependency unit-testable.
+    """
+    from sqlalchemy.orm import Session
+    if not isinstance(db, Session):
+        return
+    from app.models.user import User
+    row = db.get(User, user.user_id)
+    if row is not None and not row.is_active:
+        raise HTTPException(
+            status_code=401,
+            detail="This account is no longer active.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
 def require_role(*roles: str) -> Callable[..., TokenPayload]:
     """Dependency factory requiring the caller to hold one of ``roles``.
 
@@ -267,12 +294,14 @@ def require_role(*roles: str) -> Callable[..., TokenPayload]:
         )
     allowed = {r.upper() for r in roles}
 
-    def _require(user: TokenPayload = Depends(get_current_user)) -> TokenPayload:
+    def _require(user: TokenPayload = Depends(get_current_user),
+                 db=Depends(get_db)) -> TokenPayload:
         if user.role.upper() not in allowed:
             raise HTTPException(
                 status_code=403,
                 detail="This account does not have access to this resource.",
             )
+        _reject_inactive_account(user, db)
         return user
 
     return _require

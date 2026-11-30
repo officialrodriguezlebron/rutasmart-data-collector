@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { getConductors, createUser } from "../../services/api";
+import { getConductors, createUser, deactivateConductor } from "../../services/api";
 import "../AdminDashboard.css";
 
 export default function AdminConductors() {
@@ -21,6 +21,30 @@ export default function AdminConductors() {
   };
 
   useEffect(() => { load(); }, []);
+
+  /**
+   * Remove access: the account is deactivated (login and existing sessions
+   * refused); its trips and readings stay. The admin must type the employee
+   * ID, which the server checks together with the jeep code shown here.
+   */
+  const removeAccess = async (c) => {
+    const typed = window.prompt(
+      `Remove access for ${c.employee_id} (jeep ${c.jeep_code || "none"})?\n\n` +
+      "The account will no longer sign in and any open session stops working. " +
+      "Its trips and GPS readings are kept.\n\nType the employee ID to confirm:");
+    if (typed == null) return;
+    try {
+      const r = await deactivateConductor(c.employee_id, typed.trim(), c.jeep_code);
+      const h = r.data.history_retained;
+      setMsg({ type: "success", text: `Access removed for ${c.employee_id}. Kept: ${h.trips_with_this_jeep_code} trips and ${h.gps_readings_on_those_trips} GPS readings recorded with jeep ${c.jeep_code || "none"}.` });
+      load();
+    } catch (e) {
+      setMsg({ type: "error", text: e.response?.data?.detail || "Could not remove access." });
+    }
+  };
+
+  const active = conductors.filter((c) => c.is_active !== false);
+  const removed = conductors.filter((c) => c.is_active === false);
 
   const create = async () => {
     if (!name || !empId || pin.length !== 6) {
@@ -50,12 +74,13 @@ export default function AdminConductors() {
       ) : (
         <>
           <div className="admin-card">
-            <div className="admin-card-title">Conductors ({conductors.length})</div>
-            {conductors.length === 0 ? (
-              <p className="admin-empty">No conductors yet.</p>
+            <div className="admin-card-title">Active conductors ({active.length})</div>
+            {msg && <div className={`admin-msg ${msg.type}`} role="status" style={{ marginBottom: 14 }}>{msg.text}</div>}
+            {active.length === 0 ? (
+              <p className="admin-empty">No active conductors.</p>
             ) : (
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-                {conductors.map(c => {
+                {active.map(c => {
                   const init = (c.display_name || "?").split(" ").map(n => n[0]).join("").slice(0, 2).toUpperCase();
                   return (
                     <div key={c.employee_id} style={{ background: "rgba(255,255,255,0.08)", borderRadius: 12, padding: "16px 18px", border: "1px solid rgba(255,255,255,0.14)" }}>
@@ -74,6 +99,11 @@ export default function AdminConductors() {
                           </div>
                         ))}
                       </div>
+                      <button type="button" className="trips-page-btn" onClick={() => removeAccess(c)}
+                        style={{ marginTop: 10, minHeight: 36, color: "#ff8a80", borderColor: "rgba(255,69,58,0.45)" }}
+                        aria-label={`Remove access for ${c.employee_id}`}>
+                        Remove access
+                      </button>
                     </div>
                   );
                 })}
@@ -81,9 +111,20 @@ export default function AdminConductors() {
             )}
           </div>
 
+          {removed.length > 0 && (
+            <div className="admin-card">
+              <div className="admin-card-title">Access removed ({removed.length})</div>
+              <p style={{ fontSize: 12.5, color: "rgba(255,255,255,0.62)", margin: "0 0 10px" }}>
+                These accounts cannot sign in. Their trips and GPS readings are kept.
+              </p>
+              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, color: "rgba(255,255,255,0.78)" }}>
+                {removed.map((c) => <li key={c.employee_id}>{c.employee_id} · jeep {c.jeep_code || "—"}</li>)}
+              </ul>
+            </div>
+          )}
+
           <div className="admin-card">
             <div className="admin-card-title">Create Conductor Account</div>
-            {msg && <div className={`admin-msg ${msg.type}`} style={{ marginBottom: 14 }}>{msg.text}</div>}
             <div className="admin-conductor-form">
               <div className="admin-form-row">
                 {[

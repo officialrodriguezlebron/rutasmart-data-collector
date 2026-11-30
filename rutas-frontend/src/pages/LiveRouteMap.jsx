@@ -3,89 +3,130 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_OPTIONS } from "../config/basemap";
 import { CORRIDOR, RETURN_CORRIDOR } from "../data/corridor";
-import {
-  DIR_LABEL, STATUS, statusFor, isStale, hasPosition, timeAgo,
-} from "./publicStatus";
+import { DIR_LABEL, statusFor, hasPosition, agoText, escapeHtml } from "./publicStatus";
+import { DEMO_LABEL, DEMO_TICK_MS } from "../utils/demoJeep";
 import "./LiveRouteMap.css";
 
 /**
  * Live vehicle map for the public passenger page.
  *
- * Imperative Leaflet rather than react-leaflet, matching StopZoneMap and the
- * other maps in this project, and for a concrete reason here: the page polls
- * every five seconds, and a marker layer that is torn down and rebuilt on
- * each poll makes popups close, animations restart and the map flicker.
- * Markers are therefore held in a ref keyed by trip and are moved in place;
- * only vehicles that actually appear or disappear touch the layer.
+ * Imperative Leaflet, created once. Markers are kept in a ref keyed by trip
+ * and moved in place, so a poll never rebuilds the layer (no flicker, popups
+ * stay open); only vehicles that appear or disappear touch it.
  *
- * The map is created once. Nothing in the polling path re-initialises it.
+ * Real jeepneys arrive already classified (PublicDashboard): `_fresh` is
+ * "live" (current position) or "stale" (last known place, drawn faded and
+ * dashed and labelled "last seen"). Jeepneys that stopped reporting are not
+ * passed in: an old coordinate is never drawn as a vehicle.
+ *
+ * The simulated jeepney is a separate, distinct marker (square, purple,
+ * "DEMO") driven by `demo` (utils/demoJeep.js). It is never counted, never
+ * framed by fitBounds and never shares a layer with real vehicles. It moves
+ * once a second only while the page is visible, and not at all when the
+ * viewer prefers reduced motion. Every timer and listener is removed on
+ * unmount.
  */
 
-/** Only re-frame when the set of vehicles changes, not on every nudge. */
 function idSignature(list) {
   return list.map((j) => j.trip_id).sort().join("|");
 }
 
 function popupHtml(j) {
   const st = statusFor(j);
-  const stale = isStale(j);
+  const stale = j._fresh === "stale";
   const over = j.occupancy > j.capacity;
   return `
     <div class="lrm-popup">
-      <div class="lrm-popup-code">${j.jeep_code ?? "Jeepney"}</div>
-      <div class="lrm-popup-dir">${DIR_LABEL[j.direction] || j.direction || ""}</div>
+      <div class="lrm-popup-code">${escapeHtml(j.jeep_code ?? "Jeepney")}</div>
+      <div class="lrm-popup-dir">${escapeHtml(DIR_LABEL[j.direction] || j.direction || "")}</div>
       <div class="lrm-popup-count">
-        <strong>${j.occupancy} / ${j.capacity}</strong> passengers
-        ${over ? `<span class="lrm-popup-over">${j.occupancy - j.capacity} over</span>` : ""}
+        <strong>${Number(j.occupancy)} / ${Number(j.capacity)}</strong> passengers
+        ${over ? `<span class="lrm-popup-over">${Number(j.occupancy) - Number(j.capacity)} over</span>` : ""}
       </div>
-      <div class="lrm-popup-pct">${Math.round(j.occupancy_pct)}% full</div>
-      <div class="lrm-popup-status" style="color:${st.color}">${st.label}</div>
-      <div class="lrm-popup-time">Updated ${timeAgo(j.last_updated)}</div>
-      ${stale ? `<div class="lrm-popup-stale">Last update may be stale — this is the last
-         known position, not necessarily where the jeepney is now.</div>` : ""}
+      <div class="lrm-popup-pct">${Math.round(Number(j.occupancy_pct))}% full</div>
+      <div class="lrm-popup-status" style="color:${st.color}">${escapeHtml(st.label)}</div>
+      <div class="lrm-popup-time">${stale ? "Last seen" : "Updated"} ${escapeHtml(agoText(j._age))}</div>
+      ${stale ? `<div class="lrm-popup-stale">Not updated recently — this is where it was last
+         seen, not necessarily where it is now.</div>` : ""}
     </div>`;
 }
 
 function markerIcon(j) {
   const st = statusFor(j);
-  const stale = isStale(j);
-  const label = (j.jeep_code || "?").replace(/^MR-?/i, "");
+  const stale = j._fresh === "stale";
+  const raw = String(j.jeep_code || "?").replace(/^MR-?/i, "");
+  const label = escapeHtml(raw);
+  // Pill width from the code length, so the marker stays centred on its position.
+  const w = Math.max(46, Math.round(16 + raw.length * 7.5));
   return L.divIcon({
     className: "",
     html: `<div class="lrm-pin${stale ? " is-stale" : ""}" style="--pin:${st.color}">
              <span class="lrm-pin-label">${label}</span>
-             <span class="lrm-pin-pct">${Math.round(j.occupancy_pct)}%</span>
+             <span class="lrm-pin-pct">${stale ? "seen" : `${Math.round(Number(j.occupancy_pct))}%`}</span>
            </div>`,
-    iconSize: [46, 46],
-    iconAnchor: [23, 23],
+    iconSize: [w, 46],
+    iconAnchor: [w / 2, 23],
   });
 }
 
-export default function LiveRouteMap({ jeepneys = [], direction = "all", height }) {
+const DEMO_ICON = L.divIcon({
+  className: "",
+  html: `<div class="lrm-demo" aria-hidden="true"><span>DEMO</span></div>`,
+  iconSize: [44, 32],
+  iconAnchor: [22, 16],
+});
+
+function demoPopupHtml(direction) {
+  return `
+    <div class="lrm-popup">
+      <div class="lrm-popup-code">${escapeHtml(DEMO_LABEL)}</div>
+      <div class="lrm-popup-dir">Shown going ${escapeHtml(DIR_LABEL[direction] || "")}</div>
+      <div class="lrm-popup-stale" style="color:rgba(255,255,255,0.8)">Not a real vehicle — do not wait
+        for it. It shows how a jeepney appears on this map, moving along the route at about four
+        times real speed. It is not counted as an active jeepney.</div>
+    </div>`;
+}
+
+function prefersReducedMotion() {
+  return typeof window !== "undefined" && typeof window.matchMedia === "function"
+    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+export default function LiveRouteMap({ jeepneys = [], direction = "all", height, demo = null }) {
   const elRef = useRef(null);
   const mapRef = useRef(null);
   const markersRef = useRef(new Map());
   const corridorRef = useRef(null);
   const lastFitRef = useRef("");
+  const demoMarkerRef = useRef(null);
 
-  // ── Create the map once ────────────────────────────────────────────────
+  // ── Create the map once (effects below run after it, in this order) ────
   useEffect(() => {
-    if (!elRef.current || mapRef.current) return;
+    if (!elRef.current || mapRef.current) return undefined;
     const map = L.map(elRef.current, {
       center: [14.66, 120.975],
       zoom: 12,
       scrollWheelZoom: true,
       zoomControl: true,
       attributionControl: true,   // OSM attribution is a licence condition
+      tap: true,
     });
     L.tileLayer(TILE_URL, { ...TILE_OPTIONS }).addTo(map);
     mapRef.current = map;
-    setTimeout(() => map.invalidateSize(), 200);
-    // Captured now: the ref's contents are read at cleanup time otherwise.
+    // Leaflet must re-measure when the container changes size (rotation,
+    // on-screen keyboard, WebView toolbar showing or hiding).
+    const resize = () => map.invalidateSize();
+    const t = setTimeout(resize, 200);
+    window.addEventListener("resize", resize);
+    window.addEventListener("orientationchange", resize);
     const markers = markersRef.current;
     return () => {
+      clearTimeout(t);
+      window.removeEventListener("resize", resize);
+      window.removeEventListener("orientationchange", resize);
       map.remove();
       mapRef.current = null;
+      demoMarkerRef.current = null;
       markers.clear();
     };
   }, []);
@@ -104,31 +145,30 @@ export default function LiveRouteMap({ jeepneys = [], direction = "all", height 
           : [[CORRIDOR, "#42a5f5"], [RETURN_CORRIDOR, "#00b4d8"]];
     corridorRef.current = L.layerGroup(
       paths.map(([pts, color]) =>
-        L.polyline(pts, { color, weight: 3, opacity: 0.5, lineJoin: "round" })),
+        L.polyline(pts, { color, weight: 3, opacity: 0.5, lineJoin: "round", interactive: false })),
     ).addTo(map);
   }, [direction]);
 
-  // ── Vehicles: move what exists, add what is new, drop what left ────────
+  // ── Real vehicles: move what exists, add what is new, drop what left ───
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-
-    // A jeepney without a usable fix is listed, not mapped. Plotting it
-    // would put it at 0,0 in the Gulf of Guinea.
-    const plottable = jeepneys.filter(hasPosition);
+    const plottable = jeepneys.filter((j) => hasPosition(j) && (j._fresh === "live" || j._fresh === "stale"));
     const seen = new Set();
 
     plottable.forEach((j) => {
       seen.add(j.trip_id);
       const pos = [j.last_lat, j.last_lon];
+      const alt = `${j.jeep_code}, ${statusFor(j).label}${j._fresh === "stale" ? `, last seen ${agoText(j._age)}` : ""}`;
       const existing = markersRef.current.get(j.trip_id);
       if (existing) {
         existing.setLatLng(pos);
         existing.setIcon(markerIcon(j));
         existing.setPopupContent(popupHtml(j));
+        const el = existing.getElement?.();
+        if (el) { el.setAttribute("aria-label", alt); el.setAttribute("title", alt); }
       } else {
-        const m = L.marker(pos, { icon: markerIcon(j), keyboard: true,
-                                  alt: `${j.jeep_code}, ${statusFor(j).label}` })
+        const m = L.marker(pos, { icon: markerIcon(j), keyboard: true, alt, title: alt, zIndexOffset: 500 })
           .bindPopup(popupHtml(j), { className: "lrm-popup-wrap", maxWidth: 260 })
           .addTo(map);
         markersRef.current.set(j.trip_id, m);
@@ -142,8 +182,7 @@ export default function LiveRouteMap({ jeepneys = [], direction = "all", height 
       }
     });
 
-    // Re-frame only when the vehicle set changes. Doing it on every poll
-    // would yank the map away from a passenger who has panned or zoomed.
+    // Re-frame only when the set of REAL vehicles changes (never for the demo).
     const sig = idSignature(plottable) + "|" + direction;
     if (sig !== lastFitRef.current && plottable.length > 0) {
       lastFitRef.current = sig;
@@ -155,9 +194,52 @@ export default function LiveRouteMap({ jeepneys = [], direction = "all", height 
     if (plottable.length === 0) lastFitRef.current = "";
   }, [jeepneys, direction]);
 
+  // ── Simulated jeepney ──────────────────────────────────────────────────
+  const demoOn = Boolean(demo?.enabled && demo?.path?.ok);
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return undefined;
+    if (!demoOn) {
+      if (demoMarkerRef.current) { map.removeLayer(demoMarkerRef.current); demoMarkerRef.current = null; }
+      return undefined;
+    }
+    const path = demo.path;
+    const first = path.at(Date.now());
+    const marker = L.marker(first.latlng, {
+      icon: DEMO_ICON, keyboard: true, alt: DEMO_LABEL, title: DEMO_LABEL, zIndexOffset: 100,
+    }).bindPopup(demoPopupHtml(first.direction), { className: "lrm-popup-wrap", maxWidth: 260 }).addTo(map);
+    const el = marker.getElement?.();
+    if (el) el.setAttribute("aria-label", DEMO_LABEL);
+    demoMarkerRef.current = marker;
+
+    let timer = null;
+    let lastDir = first.direction;
+    const tick = () => {
+      const p = path.at(Date.now());
+      marker.setLatLng(p.latlng);
+      if (p.direction !== lastDir) { lastDir = p.direction; marker.setPopupContent(demoPopupHtml(p.direction)); }
+    };
+    const start = () => { if (timer == null && !prefersReducedMotion()) timer = setInterval(tick, DEMO_TICK_MS); };
+    const stop = () => { if (timer != null) { clearInterval(timer); timer = null; } };
+    const onVis = () => { if (document.visibilityState === "hidden") stop(); else { tick(); start(); } };
+    if (document.visibilityState !== "hidden") start();
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVis);
+      map.removeLayer(marker);
+      demoMarkerRef.current = null;
+    };
+  }, [demoOn, demo]);
+
   return (
     <div className="lrm-wrap" style={height ? { height } : undefined}>
-      <div ref={elRef} className="lrm-canvas" />
+      <div ref={elRef} className="lrm-canvas" role="region" aria-label="Map of jeepneys on the Malanday to Recto route" />
+      <div className="lrm-legend" aria-hidden="true">
+        <span><i className="lrm-key lrm-key--live" /> Real jeepney</span>
+        <span><i className="lrm-key lrm-key--stale" /> Last seen (not current)</span>
+        {demoOn && <span><i className="lrm-key lrm-key--demo" /> Simulated — demo only</span>}
+      </div>
     </div>
   );
 }
