@@ -39,8 +39,25 @@ export const windowLabel = (name) =>
 /** Minimum distinct trips before a pattern is stated as a finding. */
 export const MIN_TRIPS_FOR_FINDING = 3;
 
+/** Longest scope in service days; the API enforces the same bound. */
+export const MAX_DAYS = 92;
+
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const isDate = (s) => typeof s === "string" && DATE_RE.test(s);
+const isDate = (s) => typeof s === "string" && DATE_RE.test(s)
+  && !Number.isNaN(Date.parse(`${s}T00:00:00Z`)) && new Date(`${s}T00:00:00Z`).toISOString().startsWith(s);
+
+/** Calendar-date arithmetic on YYYY-MM-DD (UTC math, so no time zone drift). */
+export function addDays(iso, n) {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+export const daysBetween = (a, b) => Math.round((Date.parse(`${b}T00:00:00Z`) - Date.parse(`${a}T00:00:00Z`)) / 86400000) + 1;
+
+/** The spanDays-day window ending on `latest` (1 = that day only). */
+export function defaultRange(latest, spanDays = 1) {
+  return { dateFrom: addDays(latest, -(Math.min(Math.max(spanDays, 1), MAX_DAYS) - 1)), dateTo: latest };
+}
 
 /**
  * Read the scope from URL search params.
@@ -65,6 +82,8 @@ export function parseScope(params, { allowAll = true, defaultDirection = "ALL" }
     from = isDate(from) ? from : to;
     to = isDate(to) ? to : from;
     if (from > to) [from, to] = [to, from];
+    // Longer than the API allows: keep the most recent MAX_DAYS days.
+    if (daysBetween(from, to) > MAX_DAYS) return { dateFrom: addDays(to, -(MAX_DAYS - 1)), dateTo: to, direction, explicit: true, clamped: true };
     return { dateFrom: from, dateTo: to, direction, explicit: true };
   }
   return { dateFrom: null, dateTo: null, direction, explicit: false };
@@ -82,11 +101,11 @@ export function scopeToParams({ dateFrom, dateTo, direction }) {
   return p;
 }
 
-/** Fill an unset date with the latest available service day. */
-export function resolveScope(scope, availableDays) {
+/** Fill an unset date with the latest available service day (or a window ending on it). */
+export function resolveScope(scope, availableDays, spanDays = 1) {
   if (scope.dateFrom) return scope;
   const latest = availableDays?.[0]?.date ?? null;
-  return { ...scope, dateFrom: latest, dateTo: latest };
+  return latest ? { ...scope, ...defaultRange(latest, spanDays) } : scope;
 }
 
 export const isSingleDay = (s) => Boolean(s.dateFrom) && s.dateFrom === s.dateTo;
@@ -166,32 +185,38 @@ const busiestWindow = (rows) => rows
   .filter((r) => r.readings > 0 && r.mean_load_factor_pct != null)
   .sort((a, b) => b.mean_load_factor_pct - a.mean_load_factor_pct)[0] ?? null;
 
-/** The window with the highest reading-weighted mean load in a direction. */
+/**
+ * The window with the highest reading-weighted mean load in a direction,
+ * among windows backed by at least MIN_TRIPS_FOR_FINDING trips. Only when no
+ * window has that support is a thinner window returned (pages label it
+ * "few trips"), so one busy trip cannot outrank well-supported windows.
+ */
 export function peakWindow(summary, direction) {
   const rows = (summary?.windows ?? []).filter((w) => w.direction === direction);
-  return busiestWindow(rows);
+  return busiestWindow(rows.filter((w) => w.trips >= MIN_TRIPS_FOR_FINDING)) ?? busiestWindow(rows);
 }
 
 /**
- * Operator-facing stop-area findings from detected stop clusters.
+ * Operator-facing stop-area findings from GET /analytics/stop-areas.
  *
- * A cluster is where vehicles repeatedly stopped. Boarding and alighting are
- * not recorded by the app, so a stop area is a place to observe, never proof
- * of passenger demand. Ranked by distinct supporting trips, never by GPS
- * points (a vehicle parked for 10 minutes logs ~200 points on one trip).
+ * A stop area is where vehicles of distinct trips stopped. Boarding and
+ * alighting are not recorded by the app, so a stop area is a place to
+ * observe, never a passenger count. Ranked by distinct trips (all eligible
+ * trips of the direction in the scope), never by GPS readings (a vehicle
+ * parked for 10 minutes logs ~200 readings on one trip).
  */
-export function stopAreaFindings(clusters, { directionTrips, labelOf }) {
-  return (clusters ?? [])
+export function stopAreaFindings(areas, { directionTrips, labelOf }) {
+  return (areas ?? [])
     .filter((c) => c.cluster_type !== "MOVING")
     .map((c) => {
       const trips = c.trip_count ?? null;
-      const byWin = Object.entries(c.trips_by_period ?? {}).sort((a, b) => b[1] - a[1]);
+      const byWin = Object.entries(c.trips_by_window ?? {}).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1));
       const label = labelOf(c);
       const verified = label.tone === "named";
       const caveats = [];
       if (trips != null && trips < MIN_TRIPS_FOR_FINDING) caveats.push(`Seen on only ${plural(trips, "trip")} — treat as a lead, not a pattern.`);
       if (!verified) caveats.push("Inferred location — verify on the route.");
-      if (c.load_factor_pct > 100) caveats.push("Mean occupancy above seated capacity here — standing passengers or a counting error; check on site.");
+      if (c.mean_load_factor_pct > 100) caveats.push("Mean recorded occupancy here was above the seats recorded for these trips.");
       return {
         cluster: c,
         label,
@@ -199,30 +224,31 @@ export function stopAreaFindings(clusters, { directionTrips, labelOf }) {
         trips,
         vehicles: c.vehicle_count ?? null,
         visits: c.visit_count ?? null,
-        readings: c.point_count,
+        readings: c.gps_readings,
         share: trips != null && directionTrips ? Math.round((trips / directionTrips) * 100) : null,
         topWindow: byWin[0] ? { name: byWin[0][0], trips: byWin[0][1] } : null,
-        meanLoad: c.load_factor_pct ?? null,
+        meanLoad: c.mean_load_factor_pct ?? null,
         caveats,
         strong: trips != null && trips >= MIN_TRIPS_FOR_FINDING,
       };
     })
-    .sort((a, b) => (b.trips ?? -1) - (a.trips ?? -1) || (b.visits ?? 0) - (a.visits ?? 0));
+    .sort((a, b) => (b.trips ?? -1) - (a.trips ?? -1) || (b.visits ?? 0) - (a.visits ?? 0)
+      || a.cluster.cluster_id - b.cluster.cluster_id);
 }
 
 /** One sentence for a stop-area finding, only claiming what was measured. */
 export function stopAreaSentence(f, directionTrips) {
   if (f.trips == null) return `Vehicles repeatedly stopped near ${f.label.text}.`;
   const of = directionTrips ? ` of ${directionTrips}` : "";
-  const when = f.topWindow ? `, most often in the ${windowLabel(f.topWindow.name)} window` : "";
+  const when = f.topWindow ? `; ${f.topWindow.trips} of those stops were in the ${windowLabel(f.topWindow.name)} window` : "";
   return `Vehicles stopped near ${f.label.text} on ${f.trips}${of} trips${when}.`;
 }
 
 export function stopAreaFollowUp(f) {
   if (!f.strong) return "Too few trips to act on. Keep collecting before drawing a conclusion.";
   return f.verified
-    ? "If this matches a known boarding point, consider observing boarding there during that window."
-    : "Confirm on the route whether this is a boarding point, a terminal queue or traffic before acting on it.";
+    ? "Consider observing on site in that window whether passengers board or alight here; stopping alone does not show that they do."
+    : "Check on the route whether this is a boarding point, a terminal queue or traffic before relying on it.";
 }
 
 /**
@@ -240,27 +266,28 @@ export function attentionItems(summary) {
       tone: "info",
       title: `Only ${plural(totalTrips, "trip")} observed`,
       body: "Too few trips for patterns. Figures describe these trips only.",
-      action: "Collect more trips on this day before drawing conclusions.",
+      action: "Collect more trips for this selection before drawing conclusions.",
     });
     return items;
   }
   for (const w of summary.windows ?? []) {
     if (w.direction === "ALL" || w.trips < MIN_TRIPS_FOR_FINDING || w.mean_load_factor_pct == null) continue;
-    const scope = `${DIRECTION_LABEL[w.direction]}, ${windowLabel(w.window)}, ${w.trips} trips`;
+    const dirTrips = summary.by_direction?.[w.direction]?.trips;
+    const scope = `${w.trips}${dirTrips ? ` of ${dirTrips}` : ""} eligible ${DIRECTION_LABEL[w.direction]} trips had readings in ${windowLabel(w.window)}, this selection only — not a franchise-wide rate`;
     if (w.mean_load_factor_pct > 100) {
       items.push({
         tone: "attention",
-        title: `Crowded: ${w.window}, ${DIRECTION_LABEL[w.direction]}`,
-        body: `Mean occupancy was ${w.mean_load_factor_pct.toFixed(0)}% of seats (${w.above_capacity_pct?.toFixed(0)}% of readings above seated capacity).`,
+        title: `Above seated capacity on average: ${w.window}, ${DIRECTION_LABEL[w.direction]}`,
+        body: `Mean recorded occupancy was ${w.mean_load_factor_pct.toFixed(0)}% of recorded seats; ${w.above_capacity_pct?.toFixed(0)}% of readings were above the seats.`,
         scope,
-        action: "Consider checking departure spacing in this window.",
+        action: "Consider checking whether departure spacing in this window matches these loads.",
         link: { to: "/admin/map", label: "See time windows", scoped: true },
       });
     } else if (w.above_capacity_pct != null && w.above_capacity_pct >= 25) {
       items.push({
         tone: "watch",
-        title: `Often full: ${w.window}, ${DIRECTION_LABEL[w.direction]}`,
-        body: `${w.above_capacity_pct.toFixed(0)}% of readings were above seated capacity (mean ${w.mean_load_factor_pct.toFixed(0)}% of seats).`,
+        title: `Often above seated capacity: ${w.window}, ${DIRECTION_LABEL[w.direction]}`,
+        body: `${w.above_capacity_pct.toFixed(0)}% of readings recorded more passengers than seats (mean ${w.mean_load_factor_pct.toFixed(0)}% of seats).`,
         scope,
         action: "Watch this window; if it repeats on other days, review departure spacing.",
         link: { to: "/admin/map", label: "See time windows", scoped: true },
@@ -268,8 +295,8 @@ export function attentionItems(summary) {
     } else if (w.mean_load_factor_pct < 30) {
       items.push({
         tone: "info",
-        title: `Light loads: ${w.window}, ${DIRECTION_LABEL[w.direction]}`,
-        body: `Mean occupancy was ${w.mean_load_factor_pct.toFixed(0)}% of seats.`,
+        title: `Low recorded occupancy: ${w.window}, ${DIRECTION_LABEL[w.direction]}`,
+        body: `Mean recorded occupancy was ${w.mean_load_factor_pct.toFixed(0)}% of recorded seats.`,
         scope,
         action: "If this repeats on other days, review whether departures match observed loads.",
         link: { to: "/admin/map", label: "See time windows", scoped: true },
@@ -281,7 +308,7 @@ export function attentionItems(summary) {
     items.push({
       tone: "watch",
       title: `${plural(weak.length, "trip")} with weak GPS`,
-      body: "Their passenger counts still count; their stop locations are less certain.",
+      body: "Fewer than 70% of their readings were accurate to 50 m. Their passenger counts still count; their stop locations are less certain.",
       scope: `${weak.length} of ${totalTrips} eligible trips`,
       action: "Check these trips before relying on stop areas from them.",
       link: { to: "/admin/trips", label: "Open Trips", scoped: true },

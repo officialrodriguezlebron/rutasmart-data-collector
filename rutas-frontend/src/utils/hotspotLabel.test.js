@@ -136,7 +136,7 @@ test("marker colour is the stop area's occupancy band, never a demand tier", () 
   // The Normal/Moderate/High/Critical tiers classified per-reading occupancy,
   // which is not a demand distribution; the inspector map no longer uses them.
   assert.deepEqual(DEMAND_COLOR, { Normal: "#30d158", Moderate: "#ffd60a", High: "#ff9f0a", Critical: "#ff453a" });
-  assert.match(page, /const st = capacityStatus\(c\.load_factor_pct\);/);
+  assert.match(page, /const st = capacityStatus\(c\.mean_load_factor_pct\);/);
   assert.match(page, /fillColor: st\.fill/);
   assert.doesNotMatch(page, /DEMAND_COLOR|demand_tier/);
 });
@@ -151,7 +151,8 @@ test("marker tooltip, popup, list and findings all use the same label", () => {
   assert.match(page, /const labelOf = \(c\) => hotspotLabel\(c\.canonical_stop_match, c\);/);
   assert.equal((page.match(/hotspotLabel\(/g) || []).length, 1);
   assert.match(page, /stopAreaFindings\(hotspots, \{ directionTrips: dirTrips, labelOf \}\)/);
-  assert.match(page, /<Tooltip[^>]*>\{hl\.text\}<\/Tooltip>/);
+  // Tooltip repeats the name, the trip support and the colour band as text.
+  assert.match(page, /<Tooltip[^>]*>\s*\{hl\.text\} · \{f\.trips \?\? "—"\} of \{dirTrips\} trips · \{st\.label\.toLowerCase\(\)\}\s*<\/Tooltip>/);
   assert.match(page, /admin-map-popup-name">\{hl\.text\}/);
   assert.match(page, /Stop area \{c\.cluster_id\}/);   // identification kept
   assert.doesNotMatch(page, /fieldStopLabel|field_stop_match/);

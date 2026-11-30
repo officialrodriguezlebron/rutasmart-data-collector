@@ -1,11 +1,7 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
-import { getServiceSummary } from "../../services/api";
-import { fetchMergedCorridor, clearCorridorCache } from "./useCorridorAnalytics";
-import {
-  parseScope, scopeToParams, eligibleIdsFor, TIMEZONE,
-} from "../../utils/serviceScope";
-import { MERGED_TRIP_LIMIT } from "../../utils/corridorSelection";
+import { getServiceSummary, getStopAreas } from "../../services/api";
+import { parseScope, scopeToParams, TIMEZONE, defaultRange } from "../../utils/serviceScope";
 
 /** Today's date in Manila, YYYY-MM-DD. */
 function manilaToday() {
@@ -14,9 +10,12 @@ function manilaToday() {
 
 function errorText(e, what) {
   const s = e?.response?.status;
+  const detail = e?.response?.data?.detail;
   if (s === 403 || s === 401) return `This account is not authorised to read ${what}.`;
   if (s === 429) return "Too many requests just now. Wait a minute, then use Refresh.";
-  if (s === 400) return e?.response?.data?.detail || "That date selection is not valid.";
+  if (s === 503) return "The server is busy computing other results. Try again shortly.";
+  if (s === 413) return detail?.message ?? "This selection is too large. Choose fewer days.";
+  if (s === 400) return typeof detail === "string" ? detail : "That date selection is not valid.";
   return `Could not load ${what}. Check the connection, then use Refresh.`;
 }
 
@@ -25,11 +24,12 @@ function errorText(e, what) {
  * summary for it.
  *
  * With no date in the URL the scope resolves to the latest service day that
- * has completed trips (or, with allDaysByDefault, to every day). The
- * resolved dates are not written back to the URL, so "latest day" stays
- * "latest day" on the next visit; choosing a date does write it.
+ * has completed trips, or (spanDays) to the spanDays-day window ending on it.
+ * Every request carries both dates and at most 92 days, the same bound the
+ * API enforces. The resolved default is not written to the URL, so "latest"
+ * stays latest; choosing a date does write it.
  */
-export function useServiceScope({ allowAll = true, defaultDirection = "ALL", allDaysByDefault = false } = {}) {
+export function useServiceScope({ allowAll = true, defaultDirection = "ALL", spanDays = 1 } = {}) {
   const [params, setParams] = useSearchParams();
   const urlScope = useMemo(
     () => parseScope(params, { allowAll, defaultDirection }),
@@ -39,37 +39,40 @@ export function useServiceScope({ allowAll = true, defaultDirection = "ALL", all
   const [available, setAvailable] = useState(null);
   const [availErr, setAvailErr] = useState(null);
   const [token, setToken] = useState(0);
-  const [force, setForce] = useState(false);
+  // An explicit Refresh bypasses the short API cache once, then normal reads resume.
+  const forceRef = useRef(false);
 
   // The list of service days: one cheap request scoped to today.
   useEffect(() => {
     let cancelled = false;
     const today = manilaToday();
-    getServiceSummary({ dateFrom: today, dateTo: today, direction: "ALL" }, { force })
+    getServiceSummary({ dateFrom: today, dateTo: today, direction: "ALL" }, { force: forceRef.current })
       .then((r) => { if (!cancelled) { setAvailable(r.data.available_days ?? []); setAvailErr(null); } })
       .catch((e) => { if (!cancelled) setAvailErr(errorText(e, "the list of service days")); });
     return () => { cancelled = true; };
-    // force is read with token; token drives refetching.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
   const scope = useMemo(() => {
-    if (urlScope.dateFrom || allDaysByDefault) return urlScope;
+    if (urlScope.dateFrom) return urlScope;
     const latest = available?.[0]?.date ?? null;
-    return { ...urlScope, dateFrom: latest, dateTo: latest };
-  }, [urlScope, available, allDaysByDefault]);
+    if (!latest) return urlScope;
+    return { ...urlScope, ...defaultRange(latest, spanDays) };
+  }, [urlScope, available, spanDays]);
 
-  const ready = Boolean(scope.dateFrom) || allDaysByDefault;
+  const ready = Boolean(scope.dateFrom && scope.dateTo);
   const key = `${scope.dateFrom}|${scope.dateTo}|${scope.direction}|${token}`;
   const [result, setResult] = useState({ key: null, data: null, error: null });
 
   useEffect(() => {
     if (!ready) return undefined;
     let cancelled = false;
+    const force = forceRef.current;
+    forceRef.current = false;
     getServiceSummary(scope, { force })
       .then((r) => { if (!cancelled) setResult({ key, data: r.data, error: null }); })
       .catch((e) => { if (!cancelled) setResult({ key, data: null, error: errorText(e, "the trip summary") }); });
     return () => { cancelled = true; };
+    // key encodes scope and token.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, ready]);
 
@@ -82,13 +85,12 @@ export function useServiceScope({ allowAll = true, defaultDirection = "ALL", all
   }, [scope, params, setParams]);
 
   const reload = useCallback(() => {
-    clearCorridorCache();
-    setForce(true);
+    forceRef.current = true;
     setToken((n) => n + 1);
   }, []);
 
   const current = result.key === key;
-  const noDays = available != null && available.length === 0 && !urlScope.dateFrom && !allDaysByDefault;
+  const noDays = available != null && available.length === 0 && !urlScope.dateFrom;
   return {
     scope,
     setScope,
@@ -98,53 +100,43 @@ export function useServiceScope({ allowAll = true, defaultDirection = "ALL", all
     loading: !noDays && !(current && (result.data || result.error)) && !availErr,
     noDays,
     reload,
+    token,
     params,
   };
 }
 
 /**
- * Detected stop areas (DBSCAN clusters with support counts) for the
- * summary's eligible trips in ONE direction. Uses the shared merged-run
- * cache, so Overview, Demand Hotspots and Stop Zones reuse one computation
- * for the same trips.
+ * Stop areas and route heat for EVERY eligible trip of one direction in the
+ * scope (GET /analytics/stop-areas). Same eligibility as the summary, so the
+ * "of N trips" denominator is the summary's trip count for that direction.
+ * A scope too large to compute is refused by the API with its counts; it is
+ * shown as such, never as a partial ranking.
  */
-export function useStopAreas(summary, direction) {
-  const allIds = useMemo(() => eligibleIdsFor(summary, direction), [summary, direction]);
-  const sentIds = useMemo(
-    () => (direction === "ALL" ? "" : allIds.slice(0, MERGED_TRIP_LIMIT).join(",")),
-    [allIds, direction],
-  );
-  const [res, setRes] = useState({ ids: null, data: null, error: null });
+export function useStopAreas(scope, direction, token = 0) {
+  const ok = Boolean(scope?.dateFrom && scope?.dateTo) && direction !== "ALL";
+  const key = ok ? `${scope.dateFrom}|${scope.dateTo}|${direction}|${token}` : "";
+  const [res, setRes] = useState({ key: null, data: null, error: null });
 
   useEffect(() => {
-    if (!sentIds) return undefined;
+    if (!ok) return undefined;
     let cancelled = false;
-    fetchMergedCorridor(sentIds)
-      .then((d) => { if (!cancelled) setRes({ ids: sentIds, data: d, error: null }); })
-      .catch((e) => {
-        if (cancelled) return;
-        const s = e?.response?.status;
-        setRes({
-          ids: sentIds, data: null,
-          error: s === 429
-            ? "Stop detection is rate limited. Wait about a minute, then use Refresh."
-            : s === 404 ? "No GPS readings were found for these trips."
-              : "Stop areas could not be computed for this selection.",
-        });
-      });
+    // No client-side force: the API cache is keyed on the trips and their
+    // readings, so a Refresh after new data still gets a fresh result.
+    getStopAreas({ dateFrom: scope.dateFrom, dateTo: scope.dateTo, direction })
+      .then((r) => { if (!cancelled) setRes({ key, data: r.data, error: null }); })
+      .catch((e) => { if (!cancelled) setRes({ key, data: null, error: errorText(e, "stop areas") }); });
     return () => { cancelled = true; };
-  }, [sentIds]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
 
-  const current = res.ids === sentIds && Boolean(sentIds);
+  const current = ok && res.key === key;
   const data = current ? res.data : null;
   return {
-    sentIds,
-    tripCount: allIds.length,
-    truncated: allIds.length > MERGED_TRIP_LIMIT,
     data,
-    dbscan: data?.dbscan ?? null,
-    clusters: data?.dbscan?.clusters ?? [],
-    loading: Boolean(sentIds) && !current,
+    areas: data?.areas ?? [],
+    segments: data?.segments ?? null,
+    coverage: data?.coverage ?? null,
+    loading: ok && !current,
     error: current ? res.error : null,
   };
 }

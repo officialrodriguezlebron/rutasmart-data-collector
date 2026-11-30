@@ -22,29 +22,6 @@ export function directionForTrip(tripId, explicit) {
   return MR;
 }
 
-/** PHT calendar date (YYYY-MM-DD) of a backend start_time stored as UTC
- *  ("2026-05-19 05:07:00", no zone), or null when it cannot be parsed. */
-export function phtDateOf(startTime) {
-  if (!startTime || startTime === "None" || startTime === "null") return null;
-  const d = new Date(String(startTime).replace(" ", "T").replace(/(\.\d+)?$/, "Z"));
-  if (Number.isNaN(d.getTime())) return null;
-  return new Date(d.getTime() + 8 * 3600000).toISOString().slice(0, 10);
-}
-
-/**
- * Trips for an aggregate run: COMPLETED, in ONE direction, and for "day" mode
- * started on `day` (PHT). One direction only, because merging Malanday → Recto
- * and Recto → Malanday GPS into one clustering run mixes both sides of the
- * corridor into one misleading set of hotspots.
- */
-export function tripsForAggregate(tripList, { mode, day, direction }) {
-  return (tripList || []).filter((t) =>
-    t.status === "COMPLETED"
-    && t.direction === direction
-    && (mode !== "day" || phtDateOf(t.start_time) === day),
-  ).map((t) => t.trip_id);
-}
-
 /** Logs grouped per trip, each in recorded order, so separate trips are never
  *  joined into one path. Coordinates are passed through untouched. */
 export function tracksByTrip(logsByTrip) {

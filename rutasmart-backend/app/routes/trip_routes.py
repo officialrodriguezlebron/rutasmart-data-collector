@@ -174,6 +174,11 @@ def export_trip_csv(trip_id: str, db: Session = Depends(get_db)):
         "client_online_event_at",  # reconnect event time (KPI #6 — flush latency)
     ])
 
+    # Stored times are naive UTC. They are written as ISO 8601 with a "Z"
+    # suffix so every value states it is UTC; the CSV importer strips the "Z".
+    def _utc(ts):
+        return ts.isoformat() + "Z" if ts else None
+
     # Rows
     for log in logs:
         writer.writerow([
@@ -186,10 +191,10 @@ def export_trip_csv(trip_id: str, db: Session = Depends(get_db)):
             log.gps_quality_flag,
             log.occupancy_count,
             log.over_capacity_flag,
-            log.timestamp,
-            log.gps_timestamp,
+            _utc(log.timestamp),
+            _utc(log.gps_timestamp),
             log.client_seq,
-            log.client_online_event_at,
+            _utc(log.client_online_event_at),
         ])
 
     output.seek(0)

@@ -380,6 +380,7 @@ class StopCluster:
     trip_ids: Optional[List[str]] = None       # distinct member trips, sorted
     visit_count: Optional[int] = None          # member runs split by VISIT_GAP_S
     trips_by_period: Optional[dict] = None     # period -> distinct trips
+    occupancy_sum: Optional[int] = None        # sum of member occupancy (exact)
 
 
 # A new visit starts when the same trip's member readings are more than this
@@ -407,6 +408,7 @@ def cluster_support(cluster_pts: "List[GPSPoint]") -> dict:
         "trip_ids": sorted(by_trip),
         "visit_count": visits,
         "trips_by_period": {k: len(v) for k, v in per_period.items()},
+        "occupancy_sum": int(sum(p.occupancy_count for p in cluster_pts)),
     }
 
 

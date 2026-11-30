@@ -39,15 +39,16 @@ function Kpi({ label, value, sub, children }) {
   );
 }
 
-function TopStopAreas({ summary, direction, scope }) {
-  const s = useStopAreas(summary, direction);
-  const dirTrips = summary?.by_direction?.[direction]?.trips ?? 0;
+function TopStopAreas({ summary, direction, scope, token }) {
+  // Same request, scope and trips as Demand Hotspots and Stop Zones.
+  const s = useStopAreas(scope, direction, token);
+  const dirTrips = s.coverage?.eligible_trips ?? summary?.by_direction?.[direction]?.trips ?? 0;
   const findings = useMemo(
-    () => stopAreaFindings(s.clusters, {
+    () => stopAreaFindings(s.areas, {
       directionTrips: dirTrips,
       labelOf: (c) => hotspotLabel(c.canonical_stop_match, c),
     }).slice(0, 3),
-    [s.clusters, dirTrips],
+    [s.areas, dirTrips],
   );
   if (dirTrips === 0) return null;
   return (
@@ -77,7 +78,7 @@ function TopStopAreas({ summary, direction, scope }) {
 }
 
 export default function AdminOverview() {
-  const { scope, setScope, availableDays, summary, error, loading, noDays, reload } =
+  const { scope, setScope, availableDays, summary, error, loading, noDays, reload, token } =
     useServiceScope({ allowAll: true });
 
   const t = summary?.totals;
@@ -96,7 +97,7 @@ export default function AdminOverview() {
     <div>
       <AdminPageHeader
         title="Overview"
-        subtitle="What happened on the Malanday–Recto route on the selected day, from completed trips."
+        subtitle="What happened on the Malanday–Recto route in the selected days, from completed trips."
       />
 
       <ScopeBar
@@ -139,12 +140,12 @@ export default function AdminOverview() {
             <Kpi
               label="Mean occupancy (load factor)"
               value={<LoadValue pct={t.mean_load_factor_pct} />}
-              sub={`Passengers aboard as % of seats, over ${t.readings.toLocaleString()} readings. Most aboard at once: ${t.max_occupancy}.`}
+              sub={`Recorded passengers aboard as % of each trip's recorded seats, averaged over ${t.readings.toLocaleString()} readings (each reading counts once). Highest single count: ${t.max_occupancy}.`}
             />
             <Kpi
               label="Readings above seated capacity"
               value={fmtPct(t.above_capacity_pct)}
-              sub="Share of readings with more passengers aboard than seats"
+              sub="Share of readings that recorded more passengers aboard than the trip's recorded seats"
             />
             <Kpi
               label="Boardings and alightings"
@@ -155,7 +156,7 @@ export default function AdminOverview() {
 
           <SectionHeader
             title="Busiest time window"
-            note="Highest mean occupancy, per direction. Manila time."
+            note="Per direction, the window with the highest mean recorded occupancy among windows with at least 3 trips (a thinner window is shown only if none has 3). Manila time."
           />
           <div className="rs-kpis">
             {peaks.length === 0 && <p className="rs-muted">No time window has observations.</p>}
@@ -175,16 +176,16 @@ export default function AdminOverview() {
 
           <SectionHeader
             title="What needs attention"
-            note="Only patterns backed by at least 3 trips are raised. These are prompts to check, not instructions."
+            note="Raised only when at least 3 trips support it. Three trips is a floor for mentioning a pattern, not evidence that it holds across the franchise. These are prompts to check, not instructions."
           />
           <AttentionList items={items} scope={scope} />
 
           <SectionHeader
             title="Where vehicles stopped most often"
-            note="Top stop areas by number of trips that stopped there. A stop is not a counted boarding."
+            note="Top stop areas by number of eligible trips that stopped there (all trips in this selection). A stop is not a counted boarding."
           />
           <div className="rs-grid-2">
-            {dirs.map((d) => <TopStopAreas key={d} summary={summary} direction={d} scope={scope} />)}
+            {dirs.map((d) => <TopStopAreas key={d} summary={summary} direction={d} scope={scope} token={token} />)}
           </div>
 
           {!isSingleDay(scope) && days > 1 && (
@@ -194,7 +195,7 @@ export default function AdminOverview() {
             </p>
           )}
 
-          <HowCalculated keys={["serviceDay", "reading", "occupancy", "loadFactor", "aggregation", "windows", "stopArea"]} />
+          <HowCalculated keys={["eligibility", "serviceDay", "reading", "occupancy", "loadFactor", "aggregation", "windows", "stopArea"]} />
         </>
       )}
     </div>

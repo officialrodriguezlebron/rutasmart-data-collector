@@ -4,7 +4,6 @@ import { tripService } from "./tripService.js";
 import { getOrCreateDeviceId } from "../utils/deviceId";
 import { createSharedRequest } from "../utils/sharedRequest";
 import { createApiCache } from "../utils/apiCache";
-import { MERGED_TRIP_LIMIT } from "../utils/corridorSelection";
 import {
   DEFAULT_TIMEOUT_MS, fetchWithTimeout, isCancel, isTimeout, retryDelayMs, timeoutFor,
   timeoutMessage,
@@ -197,16 +196,29 @@ export const logGPSBatch = (logs) =>
 // ── Analytics ──────────────────────────────────────────────────────────────
 /**
  * Trips, readings, time windows, daily comparison and per-trip quality for a
- * Manila service-day range and direction: the one source for the inspector
- * pages' route-wide figures. Cached briefly per scope; Refresh forces.
+ * Manila service-day range (both dates required, at most 92 days) and
+ * direction: the one source for the inspector pages' route-wide figures.
+ * Cached briefly per scope; Refresh forces.
  */
-export const getServiceSummary = ({ dateFrom, dateTo, direction = "ALL" } = {}, { force = false } = {}) => {
+const scopeQuery = ({ dateFrom, dateTo, direction = "ALL" }) => {
   const p = new URLSearchParams();
   if (dateFrom) p.set("date_from", dateFrom);
   if (dateTo) p.set("date_to", dateTo);
   p.set("direction", direction);
-  const qs = p.toString();
+  return p.toString();
+};
+export const getServiceSummary = (scope = {}, { force = false } = {}) => {
+  const qs = scopeQuery(scope);
   return cached(`summary:${qs}`, () => API.get(`/analytics/service-summary?${qs}`), { force });
+};
+/**
+ * Stop areas + route heat for EVERY eligible trip of one direction in the
+ * scope. Heavy and rate limited server-side, where it is also cached on the
+ * trips' data, so the client keeps it for a minute.
+ */
+export const getStopAreas = (scope) => {
+  const qs = scopeQuery(scope);
+  return cached(`stopareas:${qs}`, () => API.get(`/analytics/stop-areas?${qs}`), { ttlMs: 60000 });
 };
 /** Route-constrained display paths + trip-aware demand segments (one direction). */
 export const getRouteDisplay = (tripIds, config = {}) =>
@@ -219,10 +231,6 @@ export const getCanonicalStops = (direction, config = {}) =>
   API.get(`/analytics/canonical-stops${direction ? `?direction=${encodeURIComponent(direction)}` : ""}`, config);
 export const runAllAnalytics  = (tripId, eps = 50, minPts = 5, config = {}) =>
   API.get(`/analytics/${encodeURIComponent(tripId)}/run-all?eps_m=${eps}&min_samples=${minPts}`, config);
-export const runSensitivity   = (tripId) =>
-  API.get(`/analytics/${tripId}/sensitivity`);
-export const runOverlap       = (tripAId, tripBId, eps = 75, minPts = 20) =>
-  API.get(`/analytics/overlap/${tripAId}/${tripBId}?eps_m=${eps}&min_samples=${minPts}`);
 export const getRawLogs       = (tripId, quality = "all", config = {}) =>
   API.get(`/analytics/${tripId}/logs?quality=${quality}`, config);
 
@@ -238,9 +246,6 @@ export const getRawLogs       = (tripId, quality = "all", config = {}) =>
 const sharedAdminTrips = createSharedRequest(() => API.get("/admin/trips"), { ttlMs: 30000 });
 export const getAdminTrips = ({ force = false } = {}) => sharedAdminTrips.get({ force });
 export const invalidateAdminTrips = () => sharedAdminTrips.invalidate();
-export const getAdminStats        = () => API.get("/admin/stats");
-export const getAggregateDashboard = ({ force = false } = {}) =>
-  cached("aggregate", () => API.get("/admin/aggregate"), { force });
 
 /** After a trip is deleted or imported every cached admin read may change. */
 export function invalidateAdminData() {
@@ -262,21 +267,14 @@ export const importTripCSV = (file) => {
 export const publishStopZones  = (routeId, direction) =>
   API.post(`/admin/route/${routeId}/publish-stops?direction=${encodeURIComponent(direction)}`)
     .then((r) => {
-      ["published:", "recs:", "stopzones:"].forEach((p) => apiCache.invalidate(p));
+      ["published:", "stopzones:"].forEach((p) => apiCache.invalidate(p));
       return r;
     });
 export const getPublishedStops = (routeId, direction) =>
   cached(`published:${routeId}:${direction}`, () =>
     API.get(`/admin/route/${routeId}/published-stops?direction=${encodeURIComponent(direction)}`));
-/** Both directions in one cheap read: { directions: { DIR: { published, stop_zones: <count> } } }. */
-export const getPublishedStopsSummary = (routeId) =>
-  cached(`published:${routeId}:*`, () => API.get(`/admin/route/${routeId}/published-stops`));
 export const getStopZonePreview = (routeId, direction) =>
   API.get(`/admin/route/${routeId}/preview-stops?direction=${encodeURIComponent(direction)}`);
-
-export const getStopZoneRecommendations = (routeId, direction) =>
-  cached(`recs:${routeId}:${direction}`, () =>
-    API.get(`/stop-zones/recommendations?route_id=${encodeURIComponent(routeId)}&direction=${encodeURIComponent(direction)}`));
 
 /**
  * Public published stop zones (passenger map). Anonymous, so plain fetch with
@@ -291,57 +289,5 @@ export const getPublicStopZones = (routeId, direction) =>
       read: (r) => { if (!r.ok) throw new Error(r.status); return r.json(); },
     }),
   { ttlMs: 60000 });
-
-export const getActionItems = () => API.get("/admin/action-items");
-
-// ── ML / Random Forest — router prefix is /api/clusters (not /clusters) ────
-export const getMlStatus       = ()     => cached("ml-status", () => API.get("/api/clusters/ml-status"));
-export const runMlRandomForest = (body) =>
-  API.post("/api/clusters/ml-random-forest", body).then((r) => { apiCache.invalidate("ml-status"); return r; });
-
-// ── Algorithm comparison (merged across all trips) ──────────────────────────
-export const runMergedCompare = (tripIds, epsM = 50, minSamples = 5) =>
-  API.get(`/analytics/merged/compare?trip_ids=${encodeURIComponent(tripIds.join(","))}&eps_m=${epsM}&min_samples=${minSamples}`);
-
-/**
- * Full analytical pipeline across several trips combined.
- *
- * This is the manuscript-faithful corridor aggregation: every figure it
- * returns is computed PER GPS LOG RECORD and then aggregated, which is the
- * method described in sections 3.10.3 to 3.10.5. It reports the three-way
- * GPS quality split, per-record demand tiers, per-record load factor by
- * operating period, the per-record time distribution, and the DBSCAN
- * clusters, plus source_trips and total_logs as denominators.
- *
- * Prefer this over /admin/aggregate for any figure an inspector reads as a
- * corridor statistic. /admin/aggregate bins whole trips — one period from
- * the trip's start hour, one tier from the trip's maximum occupancy — so its
- * distributions are trip counts, not record counts, and cannot be compared
- * with the manuscript's tables.
- *
- * The backend caps this at 50 trip ids per call.
- */
-export { MERGED_TRIP_LIMIT };   // single definition: utils/corridorSelection.js
-
-export const runMergedAll = (tripIds, epsM = 50, minSamples = 5) =>
-  API.get(`/analytics/merged/run-all?trip_ids=${encodeURIComponent(tripIds.join(","))}&eps_m=${epsM}&min_samples=${minSamples}`);
-
-// ── Per-trip research endpoints ──────────────────────────────────────────────
-export const getTripPipeline    = (tripId, config = {})           => API.get(`/analytics/${encodeURIComponent(tripId)}/pipeline`, config);
-export const getTripSensitivity = (tripId, config = {})           => API.get(`/analytics/${encodeURIComponent(tripId)}/sensitivity`, config);
-/* The three clustering variants the Analytics Engine compares. They were
-   the only analytics endpoints without a wrapper, so that page reached for
-   raw fetch and ended up with its own data layer. */
-export const runTripDBSCAN = (tripId, epsM = 50, minSamples = 5, config = {}) =>
-  API.get(`/analytics/${encodeURIComponent(tripId)}/dbscan?eps_m=${epsM}&min_samples=${minSamples}`, config);
-
-export const runTripDBSCANKalman = (tripId, epsM = 50, minSamples = 5, config = {}) =>
-  API.get(`/analytics/${encodeURIComponent(tripId)}/dbscan-kalman?eps_m=${epsM}&min_samples=${minSamples}`, config);
-
-export const runTripWDBSCAN = (tripId, epsM = 50, minSamples = 5, config = {}) =>
-  API.get(`/analytics/${encodeURIComponent(tripId)}/wdbscan?eps_m=${epsM}&min_samples=${minSamples}`, config);
-
-export const getTripEvaluate    = (tripId, epsM = 50, minSamples = 5, config = {}) =>
-  API.get(`/analytics/${encodeURIComponent(tripId)}/evaluate?eps_m=${epsM}&min_samples=${minSamples}`, config);
 
 export default API;

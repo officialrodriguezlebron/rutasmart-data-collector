@@ -4,13 +4,14 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
-  MR, RM, directionForTrip, phtDateOf, stopsForDirection, tracksByTrip, tripsForAggregate,
+  MR, RM, directionForTrip, stopsForDirection, tracksByTrip,
 } from "./tripMapData.js";
 
 const SRC = new URL("..", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
 const read = (rel) => readFileSync(join(SRC, rel), "utf8");
 const tripMap = read("pages/TripMap.jsx");
-const engine = read("pages/AnalyticsEngine.jsx");
+const trips = read("pages/admin/AdminTrips.jsx");
+const zones = read("pages/admin/AdminStopZones.jsx");
 const demand = read("pages/admin/AdminMap.jsx");
 
 // ── direction and trip selection ─────────────────────────────────────────────
@@ -20,31 +21,6 @@ test("an explicit direction wins over the trip id; ids are parsed otherwise", ()
   assert.equal(directionForTrip("2026-05-28_JEEP-006_RECTO-MALANDAY_ab12"), RM);
   assert.equal(directionForTrip("ALANDAY_1234"), RM);
   assert.equal(directionForTrip("2026-05-28_JEEP-006_MALANDAY-RECTO_ab12"), MR);
-});
-
-const trips = [
-  { trip_id: "a", status: "COMPLETED", direction: MR, start_time: "2026-05-19 05:07:00" },   // 13:07 PHT
-  { trip_id: "b", status: "COMPLETED", direction: RM, start_time: "2026-05-19 06:00:00" },
-  { trip_id: "c", status: "COMPLETED", direction: MR, start_time: "2026-05-19 17:30:00" },   // 01:30 PHT next day
-  { trip_id: "d", status: "ACTIVE",    direction: MR, start_time: "2026-05-19 07:00:00" },
-  { trip_id: "e", status: "COMPLETED", direction: MR, start_time: "None" },
-];
-
-test("By Day merges only one direction's completed trips of that PHT date", () => {
-  assert.deepEqual(tripsForAggregate(trips, { mode: "day", day: "2026-05-19", direction: MR }), ["a"]);
-  assert.deepEqual(tripsForAggregate(trips, { mode: "day", day: "2026-05-19", direction: RM }), ["b"]);
-  assert.deepEqual(tripsForAggregate(trips, { mode: "day", day: "2026-05-20", direction: MR }), ["c"]);
-});
-
-test("All Trips is also one direction, never both sides merged", () => {
-  assert.deepEqual(tripsForAggregate(trips, { mode: "all", direction: MR }), ["a", "c", "e"]);
-  assert.deepEqual(tripsForAggregate(trips, { mode: "all", direction: RM }), ["b"]);
-});
-
-test("PHT date conversion", () => {
-  assert.equal(phtDateOf("2026-05-19 17:30:00"), "2026-05-20");
-  assert.equal(phtDateOf("garbage"), null);
-  assert.equal(phtDateOf(null), null);
 });
 
 // ── geography ────────────────────────────────────────────────────────────────
@@ -90,19 +66,13 @@ test("Single Trip / Day map never snaps GPS or centroids", () => {
   assert.match(tripMap, /const filteredLogs = logs;/);
 });
 
-test("the Day map is fed the merged run's own clusters and trips, in one direction", () => {
-  assert.match(engine, /tripsForAggregate\(tripList, \{ mode, day: selectedDay, direction: aggDirection \}\)/);
-  assert.match(engine, /tripIds=\{aggData\.source_trips\}/);
-  assert.match(engine, /clusters=\{data\.dbscan\.clusters\}/);
-  assert.match(engine, /direction=\{aggData\.direction\}/);
+test("single-trip investigation lives under Trips and gets the trip's recorded direction", () => {
+  assert.match(trips, /<TripMap tripId=\{mapTrip\.trip_id\} direction=\{mapTrip\.direction\}/);
+  assert.match(trips, /params\.get\("trip"\)/);                 // ?trip= deep link (old /analytics?trip=)
 });
 
-test("the Single Trip map gets the trip's recorded direction", () => {
-  assert.match(engine, /direction=\{tripList\.find\(t => t\.trip_id === tripId\.trim\(\)\)\?\.direction\}/);
-});
-
-test("Demand Hotspots, the Analytics Engine and the trip map share one label call", () => {
-  for (const src of [demand, engine, tripMap]) {
+test("Demand Hotspots, Stop Zones and the trip map share one label call", () => {
+  for (const src of [demand, zones, tripMap]) {
     assert.match(src, /hotspotLabel\(c\.canonical_stop_match, c\)/);
     assert.doesNotMatch(src, /hotspotLabel\(c\.canonical_stop_match\)/);   // never without the cluster
     assert.doesNotMatch(src, /field_stop_match/);

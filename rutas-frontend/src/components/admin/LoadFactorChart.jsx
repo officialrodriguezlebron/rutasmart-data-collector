@@ -26,8 +26,8 @@ export default function LoadFactorChart({ logs, capacity }) {
   return (
     <figure className="rs-lfchart">
       <figcaption className="rs-lfchart-cap">
-        Load factor over the trip (% of {capacity} seats), one-minute means; faint line = highest reading in each minute.
-        {over > 0 && ` ${over} minute${over === 1 ? "" : "s"} averaged above seated capacity: standing passengers, or a counting error worth checking.`}
+        Load factor over the trip (% of {capacity} recorded seats). Dark line: mean of each minute's readings; faint line: highest reading in that minute. The line joins minutes in time order, so a gap in readings is drawn straight across.
+        {over > 0 && ` In ${over} minute${over === 1 ? "" : "s"} the mean recorded count was above the ${capacity} recorded seats.`}
       </figcaption>
       <svg viewBox={`0 0 ${W} ${H}`} role="img"
         aria-label={`Load factor from ${manilaTime(iso(t0))} to ${manilaTime(iso(t1))}, peaking at ${Math.max(...series.map((p) => p.max))}% of seats`}>

@@ -1,6 +1,6 @@
 import { useId } from "react";
 import {
-  DIRECTION_LABEL, DIRECTIONS, fmtDay, describeScope, isSingleDay, plural,
+  DIRECTION_LABEL, DIRECTIONS, fmtDay, describeScope, isSingleDay, plural, addDays, daysBetween, MAX_DAYS,
 } from "../../utils/serviceScope";
 
 /**
@@ -10,10 +10,11 @@ import {
  *
  * allowAll=false hides "Both directions" (maps and stop areas are drawn one
  * direction at a time: the two sides of the road stop at different places).
+ * A range is limited to MAX_DAYS service days, the same bound as the API:
+ * moving one end past it moves the other end with it.
  */
 export default function ScopeBar({
-  scope, setScope, availableDays, summary, allowAll = true,
-  allowAllDays = false, onRefresh, refreshing,
+  scope, setScope, availableDays, summary, allowAll = true, onRefresh, refreshing,
 }) {
   const id = useId();
   const range = !isSingleDay(scope) && (scope.dateFrom || scope.dateTo);
@@ -26,15 +27,22 @@ export default function ScopeBar({
     if (mode === "day") {
       const d = scope.dateTo || days[0]?.date || null;
       setScope({ dateFrom: d, dateTo: d });
-    } else if (mode === "range") {
-      const to = scope.dateTo || days[0]?.date || null;
-      const from = days[Math.min(6, days.length - 1)]?.date || to;
-      setScope({ dateFrom: from && to && from > to ? to : from, dateTo: to });
     } else {
-      setScope({ dateFrom: null, dateTo: null });
+      const to = scope.dateTo || days[0]?.date || null;
+      if (to) setScope({ dateFrom: addDays(to, -6), dateTo: to });
     }
   };
-  const mode = !scope.dateFrom ? "all" : range ? "range" : "day";
+  const mode = range ? "range" : "day";
+  const setFrom = (v) => {
+    if (!v) return;
+    const to = scope.dateTo && v <= scope.dateTo ? scope.dateTo : v;
+    setScope({ dateFrom: v, dateTo: daysBetween(v, to) > MAX_DAYS ? addDays(v, MAX_DAYS - 1) : to });
+  };
+  const setTo = (v) => {
+    if (!v) return;
+    const from = scope.dateFrom && scope.dateFrom <= v ? scope.dateFrom : v;
+    setScope({ dateFrom: daysBetween(from, v) > MAX_DAYS ? addDays(v, -(MAX_DAYS - 1)) : from, dateTo: v });
+  };
   const excluded = summary?.eligibility?.excluded ?? {};
   const excludedText = Object.entries(excluded).map(([k, n]) => `${n} ${k.toLowerCase()}`).join(", ");
 
@@ -45,8 +53,7 @@ export default function ScopeBar({
           <label className="rs-field-label" htmlFor={`${id}-mode`}>Service days</label>
           <select id={`${id}-mode`} className="rs-select" value={mode} onChange={(e) => setMode(e.target.value)}>
             <option value="day">One day</option>
-            <option value="range">Date range</option>
-            {allowAllDays && <option value="all">All days</option>}
+            <option value="range">Date range (up to {MAX_DAYS} days)</option>
           </select>
         </div>
 
@@ -72,14 +79,12 @@ export default function ScopeBar({
             <div className="rs-field">
               <label className="rs-field-label" htmlFor={`${id}-from`}>From</label>
               <input id={`${id}-from`} type="date" className="rs-select" value={scope.dateFrom ?? ""}
-                max={scope.dateTo ?? undefined}
-                onChange={(e) => e.target.value && setScope({ dateFrom: e.target.value })} />
+                onChange={(e) => setFrom(e.target.value)} />
             </div>
             <div className="rs-field">
               <label className="rs-field-label" htmlFor={`${id}-to`}>To</label>
               <input id={`${id}-to`} type="date" className="rs-select" value={scope.dateTo ?? ""}
-                min={scope.dateFrom ?? undefined}
-                onChange={(e) => e.target.value && setScope({ dateTo: e.target.value })} />
+                onChange={(e) => setTo(e.target.value)} />
             </div>
           </>
         )}
@@ -101,7 +106,7 @@ export default function ScopeBar({
       </div>
 
       <p className="rs-scope-line" role="status" aria-live="polite">
-        <strong>{scope.dateFrom || !allowAllDays ? describeScope(scope) : `All recorded days · ${DIRECTION_LABEL[scope.direction]}`}</strong>
+        <strong>{describeScope(scope)}</strong>
         {summary && (
           <>
             {" · "}{plural(summary.totals.trips, "eligible trip")}
@@ -114,7 +119,7 @@ export default function ScopeBar({
       {summary && (
         <p className="rs-scope-rule">
           Counted: {summary.eligibility.rule}
-          {excludedText && ` Not counted here: ${excludedText}.`} Times are Manila time.
+          {excludedText && ` Not counted here: ${excludedText}.`} Service day = Manila date the trip started; times are Manila time.
         </p>
       )}
     </section>

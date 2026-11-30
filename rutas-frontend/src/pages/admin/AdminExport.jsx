@@ -19,18 +19,18 @@ import "../AdminDashboard.css";
  *    render, so its labels, time zone, filters and totals match the screen.
  * 2. Per-trip readings (CSV), unchanged: GET /trip/export/{trip_id}, the
  *    backend-processed record with each reading's GPS quality and
- *    over-capacity flags. Its timestamp columns are the stored server time
- *    in UTC, which the page states.
+ *    over-capacity flags. Its time columns are UTC, written as ISO 8601
+ *    with a "Z" suffix.
  * Stop-area findings are exported from Demand Hotspots, next to the list
  * they describe.
  */
 export default function AdminExport() {
   const { scope, setScope, availableDays, summary, error, loading, reload } =
-    useServiceScope({ allowAll: true, allDaysByDefault: true });
+    useServiceScope({ allowAll: true, spanDays: 92 });
   const [busy, setBusy] = useState(null);
   const [failed, setFailed] = useState(null);
 
-  const scopeText = scope.dateFrom ? describeScope(scope) : `All recorded days · ${DIRECTION_LABEL[scope.direction]}`;
+  const scopeText = describeScope(scope);
   const completed = (summary?.trips ?? []).filter((t) => t.status === "COMPLETED");
 
   const download = (t) => {
@@ -51,7 +51,7 @@ export default function AdminExport() {
       .finally(() => setBusy(null));
   };
 
-  const fileScope = scope.dateFrom ? `${scope.dateFrom}_${scope.dateTo}` : "all-days";
+  const fileScope = `${scope.dateFrom}_${scope.dateTo}`;
 
   return (
     <div>
@@ -63,7 +63,7 @@ export default function AdminExport() {
 
       <ScopeBar
         scope={scope} setScope={setScope} availableDays={availableDays} summary={summary}
-        allowAllDays onRefresh={reload} refreshing={loading}
+        onRefresh={reload} refreshing={loading}
       />
 
       {error && <ErrorState title="Data unavailable" body={error} onRetry={reload} />}
@@ -131,9 +131,10 @@ export default function AdminExport() {
             </div>
           )}
           <p className="rs-scope-rule" style={{ marginTop: 10 }}>
-            Trip-reading files keep the stored values: <code>timestamp</code> is server time in UTC (add 8 hours for
-            Manila time), <code>occupancy_count</code> is passengers aboard at that reading, and{" "}
-            <code>gps_quality_flag</code> is GOOD (≤20 m), ACCEPTABLE (≤50 m) or POOR.
+            Trip-reading files list times in UTC, written with a trailing “Z” (for example 2026-11-05T01:00:00Z);
+            add 8 hours for Manila time. <code>occupancy_count</code> is passengers aboard at that reading, and{" "}
+            <code>gps_quality_flag</code> is GOOD (≤20 m), ACCEPTABLE (≤50 m) or POOR. These files are per trip,
+            so they are not limited by the date selection above beyond which trips are listed.
           </p>
         </>
       )}

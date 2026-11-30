@@ -4,7 +4,6 @@ import { MapContainer, TileLayer, CircleMarker, Polyline, Popup, Tooltip, useMap
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../../config/basemap";
-import { getRouteDisplay } from "../../services/api";
 import { useRouteLine } from "../../components/map/useRouteLine";
 import { hotspotLabel, HOTSPOT_LABEL_TONE } from "../../utils/adminFormatters";
 import { LEGEND_SWATCH, ROUTE_HEAT_OPTIONS, hotspotOutline, markerKind, markerPosition, segmentHeat } from "../../utils/mapPresentation";
@@ -37,8 +36,11 @@ import "./AdminMap.css";
  * So this page shows two honest proxies and labels them as such:
  *   - time windows: reading-weighted mean occupancy as % of seats
  *     (GET /analytics/service-summary, shared with Overview);
- *   - stop areas: places where vehicles repeatedly stopped (DBSCAN clusters
- *     from the merged run), ranked by DISTINCT TRIPS, never GPS points.
+ *   - stop areas: places where vehicles of distinct trips stopped, over
+ *     EVERY eligible trip of the direction in the scope
+ *     (GET /analytics/stop-areas), ranked by distinct trips, never readings.
+ * The route heat comes from the same stop-areas response, so the map,
+ * the list and the findings all describe the same trips.
  * Marker colour is the stop area's mean occupancy band against seated
  * capacity, never a "demand tier": the old Normal / Moderate / High /
  * Critical tiers classified each reading's occupancy, which is not a demand
@@ -80,7 +82,7 @@ function FlyToController({ target }) {
 const labelOf = (c) => hotspotLabel(c.canonical_stop_match, c);
 
 export default function AdminMap() {
-  const { scope, setScope, availableDays, summary, error, loading: sumLoading, noDays, reload } =
+  const { scope, setScope, availableDays, summary, error, loading: sumLoading, noDays, reload, token } =
     useServiceScope({ allowAll: false, defaultDirection: "MALANDAY-RECTO" });
   const direction = scope.direction;
 
@@ -90,20 +92,23 @@ export default function AdminMap() {
   const [showCorridor, setShowCorridor] = useState(true);
   const [selectedId, setSelectedId] = useState(null);
   const [expanded, setExpanded] = useState(false);
-  const [route, setRoute] = useState({ ids: null, data: null });
   const [mapZoom, setMapZoom] = useState(13);
 
-  // Stop areas for exactly the summary's eligible trips in this direction.
-  const a = useStopAreas(summary, direction);
-  const dirTrips = summary?.by_direction?.[direction]?.trips ?? 0;
+  // Stop areas + heat for EVERY eligible trip of this direction in the scope.
+  const a = useStopAreas(scope, direction, token);
+  const summaryTrips = summary?.by_direction?.[direction]?.trips ?? 0;
+  // The denominator is the stop-area run's own eligible-trip count (same rule
+  // as the summary); if data changed between the two requests they can differ.
+  const dirTrips = a.coverage?.eligible_trips ?? summaryTrips;
+  const countsDiffer = a.coverage && a.coverage.eligible_trips !== summaryTrips;
   const dirStats = summary?.by_direction?.[direction] ?? null;
 
   const corridorPath  = useRouteLine(direction);
   const corridorColor = direction === "MALANDAY-RECTO" ? "#42a5f5" : "#00b4d8";
 
-  const hotspots = useMemo(() => (a.dbscan?.clusters ?? []).filter(
-    (c) => c.centroid_lat != null && c.centroid_lon != null && c.cluster_type !== "MOVING",
-  ), [a.dbscan]);
+  const hotspots = useMemo(() => a.areas.filter(
+    (c) => c.centroid_lat != null && c.centroid_lon != null,
+  ), [a.areas]);
 
   const findings = useMemo(
     () => stopAreaFindings(hotspots, { directionTrips: dirTrips, labelOf }),
@@ -111,19 +116,9 @@ export default function AdminMap() {
   );
 
   /** Route heat: each trip's mean occupancy once per 50 m, averaged over
-      trips — not GPS reading density. Same trips as the stop areas. */
-  useEffect(() => {
-    const ids = a.sentIds;
-    if (!ids) return undefined;
-    let cancelled = false;
-    getRouteDisplay(ids)
-      .then((r) => { if (!cancelled) setRoute({ ids, data: r.data }); })
-      .catch(() => { if (!cancelled) setRoute({ ids, data: null }); });
-    return () => { cancelled = true; };
-  }, [a.sentIds]);
-  const heat = useMemo(
-    () => segmentHeat(route.ids === a.sentIds ? route.data?.segments : null, mapZoom),
-    [route, a.sentIds, mapZoom]);
+      every eligible trip — not GPS reading density. Same response as the
+      stop areas. */
+  const heat = useMemo(() => segmentHeat(a.segments, mapZoom), [a.segments, mapZoom]);
 
   const PREVIEW_ROWS = 6;
   const shown = expanded ? findings : findings.slice(0, PREVIEW_ROWS);
@@ -133,6 +128,7 @@ export default function AdminMap() {
     const scopeText = describeScope(scope);
     const rows = [
       ["Scope", scopeText, "Times in Manila (Asia/Manila)"],
+      ["Stop areas", `All ${a.coverage?.trips_included ?? dirTrips} eligible trips in this direction`, a.data?.method ?? ""],
       [],
       ["Time window", "Range (Manila)", "Direction", "Trips", "Vehicles", "Readings",
         "Mean load factor (% of seats)", "Readings above seated capacity (%)", "Most aboard"],
@@ -142,7 +138,7 @@ export default function AdminMap() {
         w.max_occupancy ?? "",
       ]),
       [],
-      ["Stop area", "Verified stop name", "Direction", "Trips that stopped", `Eligible trips in direction`,
+      ["Stop area", "Named by a verified stop", "Direction", "Trips that stopped", "Eligible trips in direction",
         "Vehicles", "Stop visits", "GPS readings", "Most common window", "Mean load factor (% of seats)",
         "Latitude", "Longitude", "Caveats"],
       ...findings.map((f) => [
@@ -154,7 +150,7 @@ export default function AdminMap() {
     downloadCsv(`rutasmart_hotspots_${scope.dateFrom}_${scope.dateTo}_${direction}.csv`, rows);
   };
 
-  const mapLoading = a.loading && !a.data;
+  const mapLoading = a.loading;
 
   return (
     <div className="admin-map-page">
@@ -162,7 +158,7 @@ export default function AdminMap() {
         <h1>Demand Hotspots</h1>
         <p className="admin-map-subtitle">
           Where and when to investigate service: time windows by occupancy, and the places
-          vehicles repeatedly stopped. All eligible completed trips for the selected day.
+          vehicles of different trips stopped. Every eligible completed trip in the selected days is included.
         </p>
         <ScopeBar
           scope={scope} setScope={setScope} availableDays={availableDays} summary={summary}
@@ -229,7 +225,7 @@ export default function AdminMap() {
                       const outline = hotspotOutline(kind);
                       const selected = selectedId === c.cluster_id;
                       const dim = selectedId != null && !selected;
-                      const st = capacityStatus(c.load_factor_pct);
+                      const st = capacityStatus(c.mean_load_factor_pct);
                       return (
                         <CircleMarker
                           key={`hs-${c.cluster_id}`}
@@ -249,7 +245,9 @@ export default function AdminMap() {
                             popupclose: () => setSelectedId((id) => (id === c.cluster_id ? null : id)),
                           }}
                         >
-                          <Tooltip direction="top" offset={[0, -8]}>{hl.text}</Tooltip>
+                          <Tooltip direction="top" offset={[0, -8]}>
+                            {hl.text} · {f.trips ?? "—"} of {dirTrips} trips · {st.label.toLowerCase()}
+                          </Tooltip>
                           <Popup className="admin-map-popup">
                             <div className="admin-map-popup-inner">
                               <div className="admin-map-popup-name">{hl.text}</div>
@@ -257,13 +255,13 @@ export default function AdminMap() {
                               <div style={{ fontSize: 12, color: "rgba(255,255,255,0.82)", lineHeight: 1.6 }}>
                                 {stopAreaSentence(f, dirTrips)}
                                 {f.vehicles != null && ` ${plural(f.vehicles, "vehicle")}, ${plural(f.visits ?? 0, "stop visit")}.`}
-                                {` Mean occupancy here ${fmtPct(c.load_factor_pct)} of seats (${st.label.toLowerCase()}).`}
+                                {` Mean recorded occupancy during these stops ${fmtPct(c.mean_load_factor_pct)} of seats (${st.label.toLowerCase()}).`}
                               </div>
                               {f.caveats.map((t) => (
                                 <div key={t} style={{ fontSize: 11.5, color: "var(--rs-on-moderate)", marginTop: 4 }}>{t}</div>
                               ))}
                               <div style={{ fontSize: 11, color: "rgba(255,255,255,0.6)", marginTop: 6 }}>
-                                Analytical centroid {Number(c.centroid_lat).toFixed(5)}, {Number(c.centroid_lon).toFixed(5)}
+                                Stop area centre (mean of the stop visits) {Number(c.centroid_lat).toFixed(5)}, {Number(c.centroid_lon).toFixed(5)}
                                 {c.display_latitude != null
                                   ? (c.route_offset_m > 3 ? ` · marker drawn on the route ${Math.round(c.route_offset_m)} m away` : "")
                                   : (c.route_offset_m != null ? ` · ${Math.round(c.route_offset_m)} m from the route` : "")}
@@ -301,8 +299,9 @@ export default function AdminMap() {
                       </span>
                     </div>
                     <p className="admin-map-legend-note">
-                      Larger markers: more trips stopped there. A stop area is where vehicles stopped, not a
-                      counted boarding point.
+                      Marker size: share of the {dirTrips} eligible trips that stopped there (larger = more).
+                      Colour band is also written in each marker's tooltip and popup and in the list. A stop
+                      area is where vehicles stopped, not a counted boarding point.
                     </p>
                     <MapLegend
                       className="rs-maplegend--inline"
@@ -326,10 +325,14 @@ export default function AdminMap() {
                   {(dirStats?.readings ?? 0).toLocaleString()} readings
                   {multiDay ? ` · ${summary.scope.service_days.length} service days combined` : ""}
                 </div>
-                {a.truncated && (
+                {a.coverage && (
                   <div className="admin-map-scope-note">
-                    Stop areas use the {a.sentIds.split(",").length} most recent trips (limit per request).
-                    Narrow the date range to include all.
+                    Stop areas and route colour include {a.coverage.trips_included === 1 ? "the one eligible trip" : `all ${a.coverage.trips_included} eligible trips`}.
+                  </div>
+                )}
+                {countsDiffer && (
+                  <div className="admin-map-scope-note" role="note">
+                    Trip counts changed between requests (new data?). Use Refresh.
                   </div>
                 )}
               </div>
@@ -349,7 +352,7 @@ export default function AdminMap() {
                           className="admin-map-row"
                           aria-label={`Show ${f.label.text} on the map: ${f.trips ?? "unknown"} of ${dirTrips} trips stopped here`}
                         >
-                          <span className="admin-map-row-dot" style={{ background: capacityStatus(c.load_factor_pct).fill }} aria-hidden="true" />
+                          <span className="admin-map-row-dot" style={{ background: capacityStatus(c.mean_load_factor_pct).fill }} aria-hidden="true" />
                           <span className="admin-map-row-name">
                             <span className="admin-map-row-kind admin-map-row-fieldstop" style={{ color: HOTSPOT_LABEL_TONE[f.label.tone] }}>
                               {f.label.text}
@@ -358,7 +361,7 @@ export default function AdminMap() {
                               {f.trips ?? "—"} of {dirTrips} trips{f.topWindow ? ` · mostly ${f.topWindow.name}` : ""}
                             </span>
                           </span>
-                          <span className="admin-map-row-plain">{fmtPct(c.load_factor_pct)} seats</span>
+                          <span className="admin-map-row-plain">{fmtPct(c.mean_load_factor_pct)} of seats</span>
                         </button>
                       );
                     })}
@@ -436,7 +439,7 @@ export default function AdminMap() {
               </p>
             )}
 
-            <HowCalculated keys={["serviceDay", "reading", "occupancy", "loadFactor", "aggregation", "windows", "stopArea"]} />
+            <HowCalculated keys={["eligibility", "serviceDay", "reading", "occupancy", "loadFactor", "aggregation", "windows", "stopArea"]} />
           </div>
         </>
       )}

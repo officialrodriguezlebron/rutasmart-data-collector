@@ -5,7 +5,6 @@ import { readFileSync } from "node:fs";
 import { createLatestGate, isAbortError } from "./latestRequest.js";
 import { createVisibilityPoller } from "./visibilityPoller.js";
 import { filterLogsByQuality } from "./logQuality.js";
-import { selectCorridorTrips, MERGED_TRIP_LIMIT } from "./corridorSelection.js";
 import { createSharedRequest } from "./sharedRequest.js";
 import { createSeqCounter } from "./seqCounter.js";
 
@@ -111,42 +110,6 @@ test("browser quality filter reproduces the server responses exactly", () => {
   assert.deepEqual(filterLogsByQuality(fixture.all, "good"), fixture.good);
   assert.deepEqual(filterLogsByQuality(fixture.all, "poor"), fixture.poor);
   assert.ok(fixture.good.length > 0 && fixture.poor.length > 0);
-});
-
-// ── Overview now uses the shared hook: same trip selection as before ─────────
-
-// The selection AdminOverview.jsx used before this change, verbatim.
-function legacyOverviewSelection(trips, direction, range, nowMs) {
-  const RANGES = [{ value: "ALL", days: null }, { value: "7", days: 7 }, { value: "30", days: 30 }];
-  const cfg = RANGES.find((r) => r.value === range);
-  let out = trips.filter((t) => t.status === "COMPLETED");
-  if (direction !== "ALL") out = out.filter((t) => t.direction === direction);
-  if (cfg?.days) {
-    const cutoff = nowMs - cfg.days * 86400000;
-    out = out.filter((t) => {
-      const ms = Date.parse(t.start_time + (t.start_time?.endsWith("Z") ? "" : "Z"));
-      return Number.isFinite(ms) && ms >= cutoff;
-    });
-  }
-  return out.slice(0, 50).map((t) => t.trip_id).join(",");
-}
-
-test("Overview's merged request is identical through the shared hook", () => {
-  const nowMs = Date.parse("2026-11-28T00:00:00Z");
-  const dirs = ["MALANDAY-RECTO", "RECTO-MALANDAY"];
-  const trips = Array.from({ length: 70 }, (_, i) => ({
-    trip_id: `T${i}`, direction: dirs[i % 2],
-    status: i % 9 === 0 ? "ACTIVE" : "COMPLETED",
-    start_time: new Date(nowMs - i * 0.9 * 86400000).toISOString().replace("T", " ").replace("Z", ""),
-  }));
-  trips.push({ trip_id: "BAD", direction: dirs[0], status: "COMPLETED", start_time: "None" });
-  for (const direction of ["ALL", ...dirs]) {
-    for (const range of ["ALL", "7", "30"]) {
-      assert.equal(selectCorridorTrips(trips, { direction, range, nowMs }).sentIds,
-                   legacyOverviewSelection(trips, direction, range, nowMs), `${direction}/${range}`);
-    }
-  }
-  assert.equal(MERGED_TRIP_LIMIT, 50);
 });
 
 // ── shared admin trip list ───────────────────────────────────────────────────

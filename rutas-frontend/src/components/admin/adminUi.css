@@ -142,40 +142,6 @@
   border-radius: var(--rs-radius); padding: var(--rs-4) var(--rs-4) var(--rs-3);
 }
 
-.rs-metric-accent { position: absolute; inset: 0 0 auto 0; height: 2px; }
-
-.rs-metric-label {
-  display: flex; align-items: center; gap: 6px;
-  font-size: 11px; font-weight: 600; letter-spacing: 0.06em;
-  text-transform: uppercase; color: var(--rs-text-3);
-}
-
-.rs-metric-value {
-  margin-top: var(--rs-2);
-  font-size: 27px; font-weight: 660; letter-spacing: -0.02em;
-  line-height: 1.1; color: var(--rs-text);
-  font-variant-numeric: tabular-nums;
-}
-
-.rs-metric-value.rs-na {
-  font-size: 15px; font-weight: 550; letter-spacing: 0; color: var(--rs-text-3);
-}
-
-.rs-metric-sub { margin-top: 6px; font-size: 11.5px; line-height: 1.45; color: var(--rs-text-3); }
-
-/* Definition tooltip
-   ------------------------------------------------------------------------ */
-
-.rs-tip {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 15px; height: 15px; flex: none; padding: 0;
-  border: 1px solid var(--rs-border-strong); border-radius: 50%;
-  background: transparent; cursor: help;
-  font-size: 10px; font-weight: 700; line-height: 1; color: var(--rs-text-3);
-}
-
-.rs-tip:hover, .rs-tip:focus-visible { color: var(--rs-text); border-color: var(--rs-text-3); }
-
 /* Status badge
    ------------------------------------------------------------------------ */
 
@@ -187,23 +153,6 @@
   border: 1px solid var(--rs-border-strong);
   background: var(--rs-surface); color: var(--rs-text-2);
   font-size: 11.5px; font-weight: 560; line-height: 1.3;
-}
-
-.rs-badge-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
-
-.rs-badge--ok {
-  border-color: rgba(48, 209, 88, 0.42);
-  background: rgba(48, 209, 88, 0.10); color: var(--rs-on-normal);
-}
-
-.rs-badge--warn {
-  border-color: rgba(255, 214, 10, 0.42);
-  background: rgba(255, 214, 10, 0.10); color: var(--rs-on-moderate);
-}
-
-.rs-badge--info {
-  border-color: rgba(66, 165, 245, 0.42);
-  background: rgba(66, 165, 245, 0.10); color: var(--rs-on-info);
 }
 
 /* Provenance callout: the local-sample disclaimer.
@@ -295,95 +244,6 @@
 .rs-table .rs-num { text-align: right; }
 .rs-table .rs-rank { width: 1%; white-space: nowrap; font-weight: 640; color: var(--rs-text-3); }
 
-/* Tier / period pill
-   ------------------------------------------------------------------------ */
-
-.rs-pill {
-  display: inline-block; padding: 2px 8px; border-radius: 999px;
-  font-size: 11px; font-weight: 620; white-space: nowrap;
-}
-
-/* Bars
-   ------------------------------------------------------------------------ */
-
-.rs-bars { display: flex; flex-direction: column; gap: var(--rs-3); }
-
-.rs-bar-row {
-  display: grid; grid-template-columns: 112px 1fr 76px;
-  gap: var(--rs-3); align-items: center;
-}
-
-.rs-bar-name { font-size: 12px; color: var(--rs-text-2); }
-
-.rs-bar-track {
-  position: relative; height: 18px; border-radius: 5px;
-  background: rgba(255, 255, 255, 0.07); overflow: visible;
-}
-
-.rs-bar-fill { height: 100%; border-radius: 5px; transition: width 0.3s ease; }
-
-/* The 100% reference line, so "above 100% = over capacity" is legible. */
-.rs-bar-ref {
-  position: absolute; top: -3px; bottom: -3px; width: 2px;
-  background: var(--rs-text-2); opacity: 0.85;
-}
-
-.rs-bar-val {
-  font-size: 12.5px; font-weight: 620; text-align: right;
-  color: var(--rs-text); font-variant-numeric: tabular-nums;
-}
-
-.rs-stack {
-  display: flex; height: 26px; width: 100%;
-  border-radius: 6px; overflow: hidden;
-  background: rgba(255, 255, 255, 0.07);
-}
-
-.rs-stack-seg { height: 100%; }
-
-/* Legend
-   ------------------------------------------------------------------------ */
-
-.rs-legend {
-  display: flex; gap: var(--rs-4); flex-wrap: wrap;
-  margin-top: var(--rs-3); padding-top: var(--rs-3);
-  border-top: 1px solid var(--rs-border);
-}
-
-.rs-legend-item { display: flex; align-items: flex-start; gap: 7px; min-width: 128px; }
-.rs-legend-swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; margin-top: 3px; }
-.rs-legend-name { font-size: 12px; font-weight: 600; color: var(--rs-text-2); }
-.rs-legend-def { font-size: 11px; line-height: 1.45; color: var(--rs-text-3); }
-
-/* Quality summary
-   ------------------------------------------------------------------------ */
-
-.rs-quality-grid {
-  display: grid; gap: var(--rs-3);
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-}
-
-.rs-quality-cell {
-  padding: var(--rs-3); border-radius: var(--rs-radius-sm);
-  background: rgba(255, 255, 255, 0.035); border: 1px solid var(--rs-border);
-}
-
-.rs-quality-k {
-  font-size: 10.5px; font-weight: 640; letter-spacing: 0.05em;
-  text-transform: uppercase; color: var(--rs-text-3);
-}
-
-.rs-quality-v {
-  margin-top: 5px; font-size: 19px; font-weight: 650;
-  color: var(--rs-text); font-variant-numeric: tabular-nums;
-}
-
-.rs-quality-n { margin-top: 3px; font-size: 11px; color: var(--rs-text-3); }
-
-.rs-deflist { margin: var(--rs-3) 0 0; display: grid; gap: 7px; }
-.rs-deflist div { font-size: 11.5px; line-height: 1.55; color: var(--rs-text-3); }
-.rs-deflist b { color: var(--rs-text-2); font-weight: 620; }
-
 /* Empty / loading / error
    ------------------------------------------------------------------------ */
 
@@ -428,7 +288,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .rs-spinner, .rs-skeleton { animation: none; }
-  .rs-bar-fill { transition: none; }
 }
 
 /* Map
@@ -448,10 +307,8 @@
 @media (max-width: 760px) {
   .rs-pagehead h1 { font-size: 22px; }
   .rs-metrics { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
-  .rs-metric-value { font-size: 23px; }
   .rs-controls { padding: var(--rs-3); }
   .rs-select, .rs-field { min-width: 0; width: 100%; }
-  .rs-bar-row { grid-template-columns: 92px 1fr 62px; gap: var(--rs-2); }
   .rs-map { height: 260px; }
 }
 

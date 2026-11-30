@@ -2,14 +2,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import * as fsMod from "node:fs";
+const require_fs = () => fsMod;
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
   parseScope, scopeToParams, resolveScope, legacyRedirect, fmtPct, describeScope,
   attentionItems, stopAreaFindings, stopAreaSentence, summaryCsvRows, eligibleIdsFor,
-  manilaTime, TIME_WINDOWS, scopedPath,
+  manilaTime, TIME_WINDOWS, scopedPath, defaultRange, addDays, MAX_DAYS, peakWindow,
 } from "./serviceScope.js";
+import { capacityStatus } from "../components/admin/definitions.js";
 import { toCsv, csvCell } from "./csv.js";
 import { loadSeries } from "./tripSeries.js";
 
@@ -107,6 +110,7 @@ test("attention items: thin evidence raises no service prompts", () => {
 test("attention items: crowding needs 3+ trips, cites its number and scope, follow-up is conditional", () => {
   const s = {
     totals: { trips: 8 },
+    by_direction: { "MALANDAY-RECTO": { trips: 5 }, "RECTO-MALANDAY": { trips: 3 } },
     windows: [
       win("MALANDAY-RECTO", "Afternoon Peak", { trips: 4, vehicles: 3, readings: 2000, mean_load_factor_pct: 112.4, above_capacity_pct: 61 }),
       win("MALANDAY-RECTO", "Midday", { trips: 2, readings: 300, mean_load_factor_pct: 130, above_capacity_pct: 80 }),  // too few trips
@@ -119,30 +123,33 @@ test("attention items: crowding needs 3+ trips, cites its number and scope, foll
   const items = attentionItems(s);
   assert.equal(items[0].tone, "attention");
   assert.match(items[0].title, /Afternoon Peak, Malanday → Recto/);
-  assert.match(items[0].body, /112% of seats/);
-  assert.match(items[0].scope, /4 trips/);
+  assert.match(items[0].title, /^Above seated capacity on average/);
+  assert.doesNotMatch(JSON.stringify(items), /Crowded|counting error|standing/);
+  assert.match(items[0].body, /112% of recorded seats/);
+  assert.match(items[0].scope, /^4 of 5 eligible Malanday → Recto trips/);
+  assert.match(items[0].scope, /not a franchise-wide rate/);
   assert.match(items[0].action, /^Consider/);
   assert.ok(!items.some((i) => /Midday/.test(i.title)));
-  assert.ok(items.some((i) => /Light loads: Morning Peak/.test(i.title)));
+  assert.ok(items.some((i) => /Low recorded occupancy: Morning Peak/.test(i.title)));
   assert.ok(items.some((i) => /weak GPS/.test(i.title)));
   assert.ok(!items.some((i) => /Off-Peak/.test(i.title)));
 });
 
 // ── stop areas ───────────────────────────────────────────────────────────────
-const cl = (id, o) => ({ cluster_id: id, point_count: 100, load_factor_pct: 50, cluster_type: "TRUE_STOP", ...o });
+const cl = (id, o) => ({ cluster_id: id, gps_readings: 100, mean_load_factor_pct: 50, cluster_type: "TRUE_STOP", ...o });
 const named = () => ({ text: "Monumento", tone: "named" });
 const road = () => ({ text: "Along Rizal Avenue", tone: "road" });
 
 test("stop areas rank by distinct trips, never by GPS points", () => {
   const f = stopAreaFindings([
-    cl(1, { point_count: 5000, trip_count: 1, visit_count: 1 }),   // one long dwell
-    cl(2, { point_count: 80, trip_count: 6, visit_count: 6, trips_by_period: { Midday: 4, "Morning Peak": 2 } }),
+    cl(1, { gps_readings: 5000, trip_count: 1, visit_count: 1 }),   // one long dwell
+    cl(2, { gps_readings: 80, trip_count: 6, visit_count: 6, trips_by_window: { Midday: 4, "Morning Peak": 2 } }),
     cl(3, { cluster_type: "MOVING", trip_count: 9 }),               // traffic, dropped
   ], { directionTrips: 8, labelOf: (c) => (c.cluster_id === 2 ? named() : road()) });
   assert.deepEqual(f.map((x) => x.cluster.cluster_id), [2, 1]);
   assert.equal(f[0].share, 75);
   assert.deepEqual(f[0].topWindow, { name: "Midday", trips: 4 });
-  assert.equal(stopAreaSentence(f[0], 8), "Vehicles stopped near Monumento on 6 of 8 trips, most often in the Midday (09:00–15:59) window.");
+  assert.equal(stopAreaSentence(f[0], 8), "Vehicles stopped near Monumento on 6 of 8 trips; 4 of those stops were in the Midday (09:00–15:59) window.");
   assert.ok(f[1].caveats.some((c) => /only 1 trip/.test(c)));
   assert.ok(f[1].caveats.some((c) => /Inferred location/.test(c)));
   assert.equal(f[1].strong, false);
@@ -218,4 +225,73 @@ test("occupancy is never labelled as passenger demand on the inspector pages", (
 test("scoped links carry date and direction", () => {
   assert.equal(scopedPath("/admin/map", { dateFrom: "2026-11-05", dateTo: "2026-11-05", direction: "RECTO-MALANDAY" }),
     "/admin/map?date=2026-11-05&dir=RECTO-MALANDAY");
+});
+
+
+// ── 92-day bound everywhere ─────────────────────────────────────────────────
+test("ranges longer than 92 days are clamped to the most recent 92 (URL, redirects)", () => {
+  const s = parseScope(P("from=2026-01-01&to=2026-12-31"));
+  assert.deepEqual([s.dateFrom, s.dateTo, s.clamped], ["2026-10-01", "2026-12-31", true]);
+  assert.equal(addDays("2026-10-01", 91), "2026-12-31");
+  const ok = parseScope(P("from=2026-01-01&to=2026-04-02"));                      // exactly 92 days
+  assert.deepEqual([ok.dateFrom, ok.dateTo, ok.clamped], ["2026-01-01", "2026-04-02", undefined]);
+  assert.equal(parseScope(P("date=2026-02-30")).dateFrom, null);                   // impossible date
+  const via = parseScope(new URLSearchParams(legacyRedirect("/admin/demand", "?from=2025-01-01&to=2026-12-31").split("?")[1]));
+  assert.equal(via.dateFrom, "2026-10-01");
+});
+
+test("default windows end on the latest service day and never exceed 92 days", () => {
+  assert.deepEqual(defaultRange("2026-11-05"), { dateFrom: "2026-11-05", dateTo: "2026-11-05" });
+  assert.deepEqual(defaultRange("2026-11-05", 92), { dateFrom: "2026-08-06", dateTo: "2026-11-05" });
+  assert.deepEqual(defaultRange("2026-11-05", 500), defaultRange("2026-11-05", MAX_DAYS));
+  assert.deepEqual(resolveScope(parseScope(P("")), [{ date: "2026-11-05" }], 92).dateFrom, "2026-08-06");
+});
+
+test("the filter bar has no unbounded 'All days' mode and clamps typed ranges", () => {
+  const bar = code("components/admin/ScopeBar.jsx");
+  assert.doesNotMatch(bar, /All days|allowAllDays/);
+  assert.match(bar, /daysBetween\(v, to\) > MAX_DAYS/);
+  assert.match(bar, /daysBetween\(from, v\) > MAX_DAYS/);
+  const hook = code("components/admin/useServiceScope.js");
+  assert.match(hook, /const ready = Boolean\(scope\.dateFrom && scope\.dateTo\);/);   // never an open-ended request
+});
+
+test("a missing load factor reads 'No observations', never a colour band or 0%", () => {
+  assert.equal(capacityStatus(null).label, "No observations");
+  assert.equal(capacityStatus(100).label, "Approaching capacity");
+  assert.equal(capacityStatus(100.01).label, "Above seated capacity");
+});
+
+// ── one scope for stop areas ────────────────────────────────────────────────
+test("stop-area pages use every eligible trip, with that run's own denominator", () => {
+  for (const f of ["pages/admin/AdminMap.jsx", "pages/admin/AdminStopZones.jsx", "pages/admin/AdminOverview.jsx"]) {
+    const src = code(f);
+    assert.match(src, /useStopAreas\(scope, direction, token\)/, f);
+    assert.match(src, /coverage\?\.eligible_trips/, f);
+    assert.doesNotMatch(src, /most recent 50|MERGED_TRIP_LIMIT|fetchMergedCorridor/, f);
+  }
+});
+
+// ── dead code stays gone ────────────────────────────────────────────────────
+test("no current source imports a removed page or shows an obsolete admin label", () => {
+  const { readdirSync, statSync } = require_fs();
+  const files = [];
+  (function walk(d) { for (const f of readdirSync(d)) { const p = join(d, f); statSync(p).isDirectory() ? walk(p) : /\.(jsx?|css)$/.test(f) && !f.endsWith(".test.js") && files.push(p); } })(SRC);
+  for (const f of files) {
+    const src = readFileSync(f, "utf8");
+    assert.doesNotMatch(src, /AnalyticsEngine|AdminResearch|AdminPipeline|AdminSensitivity|AdminEvaluate|AdminOverlap|AdminCorridors|StopZoneManagement|useCorridorAnalytics|corridorSelection/, f);
+    assert.doesNotMatch(src.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, ""), />\s*(Analytics Engine|Research tools|Research Tools|Stop Cluster Analysis|Time Period Analysis)\s*</, f);
+  }
+});
+
+test("busiest window prefers windows with 3+ trips over one busy trip", () => {
+  const s = { windows: [
+    win("RECTO-MALANDAY", "Off-Peak", { trips: 1, readings: 500, mean_load_factor_pct: 95 }),
+    win("RECTO-MALANDAY", "Midday", { trips: 4, readings: 3000, mean_load_factor_pct: 60 }),
+    win("RECTO-MALANDAY", "Morning Peak", { trips: 3, readings: 2000, mean_load_factor_pct: 70 }),
+  ] };
+  assert.equal(peakWindow(s, "RECTO-MALANDAY").window, "Morning Peak");
+  const thin = { windows: [win("MALANDAY-RECTO", "Off-Peak", { trips: 1, readings: 50, mean_load_factor_pct: 40 })] };
+  assert.equal(peakWindow(thin, "MALANDAY-RECTO").window, "Off-Peak");          // fallback, labelled "few trips"
+  assert.equal(peakWindow({ windows: [win("MALANDAY-RECTO", "Midday", {})] }, "MALANDAY-RECTO"), null);
 });

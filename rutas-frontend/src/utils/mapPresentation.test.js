@@ -151,12 +151,13 @@ test("Trip / Day map: heat from trip-aware segments; markers at display position
   assert.match(tripMap, /<Popup className="rs-hotspot-popup"/);
 });
 
-test("Demand Hotspots: route heat for the same trips, display markers, analytical popup", () => {
-  assert.match(demand, /getRouteDisplay\(ids\)/);
-  assert.match(demand, /const ids = a\.sentIds;/);
-  assert.match(demand, /segmentHeat\(/);
+test("Demand Hotspots: heat and stop areas from ONE scope-wide response; display markers", () => {
+  // Same request = same trips: every eligible trip of the direction in the scope.
+  assert.match(demand, /const a = useStopAreas\(scope, direction, token\);/);
+  assert.match(demand, /segmentHeat\(a\.segments, mapZoom\)/);
+  assert.doesNotMatch(demand, /getRouteDisplay|sentIds|truncated/);          // no 50-trip sample
   assert.match(demand, /center=\{markerPosition\(c, "centroid_lat", "centroid_lon"\)\}/);
-  assert.match(demand, /Analytical centroid/);
+  assert.match(demand, /Stop area centre \(mean of the stop visits\)/);
   assert.match(demand, /hotspotLabel\(c\.canonical_stop_match, c\)/);
   assert.doesNotMatch(demand, /clusterHeatPoints/);
 });

@@ -148,7 +148,7 @@ function AreaTable({ rows, dirTrips, onPick, caption }) {
 }
 
 export default function AdminStopZones() {
-  const { scope, setScope, availableDays, summary, error, loading, noDays, reload } =
+  const { scope, setScope, availableDays, summary, error, loading, noDays, reload, token } =
     useServiceScope({ allowAll: false, defaultDirection: "MALANDAY-RECTO" });
   const direction = scope.direction;
   const [showPreview, setShowPreview] = useState(false);
@@ -156,17 +156,26 @@ export default function AdminStopZones() {
   const [pubToken, setPubToken] = useState(0);
   const [focus, setFocus] = useState(null);
 
-  const a = useStopAreas(summary, direction);
-  const dirTrips = summary?.by_direction?.[direction]?.trips ?? 0;
+  // Every eligible trip of this direction in the scope (GET /analytics/stop-areas).
+  const a = useStopAreas(scope, direction, token);
+  const summaryTrips = summary?.by_direction?.[direction]?.trips ?? 0;
+  const dirTrips = a.coverage?.eligible_trips ?? summaryTrips;
   const routeLine = useRouteLine(direction);
 
-  const findings = useMemo(() => stopAreaFindings(a.clusters, {
+  const findings = useMemo(() => stopAreaFindings(a.areas, {
     directionTrips: dirTrips,
     labelOf: (c) => hotspotLabel(c.canonical_stop_match, c),
-  }), [a.clusters, dirTrips]);
+  }), [a.areas, dirTrips]);
   const verified = findings.filter((f) => f.verified);
   const inferred = findings.filter((f) => !f.verified);
-  const queues = a.clusters.filter((c) => c.cluster_type === "CREEPING_QUEUE").length;
+  const queues = a.areas.filter((c) => c.cluster_type === "CREEPING_QUEUE").length;
+  const pick = (f) => {
+    setFocus(f);
+    // The admin main column is the scroll container on desktop; the window on phones.
+    const main = document.querySelector(".admin-main");
+    if (main && main.scrollHeight > main.clientHeight) main.scrollTo({ top: 0, behavior: "smooth" });
+    else window.scrollTo({ top: 0, behavior: "smooth" });
+  };
   const points = useMemo(() => findings.map((f) => markerPosition(f.cluster, "centroid_lat", "centroid_lon")), [findings]);
   const focusPos = useMemo(() => (focus ? markerPosition(focus.cluster, "centroid_lat", "centroid_lon") : null), [focus]);
 
@@ -175,7 +184,7 @@ export default function AdminStopZones() {
       <AdminPageHeader
         title="Stop Zones"
         subtitle={
-          "Where vehicles repeatedly stopped, for all eligible trips on the selected day. " +
+          "Where vehicles of different trips stopped, over every eligible trip in the selected days. " +
           "A stop area is a group of nearby recorded stops — not a confirmed official stop and " +
           "not proof of passenger demand."
         }
@@ -232,7 +241,7 @@ export default function AdminStopZones() {
                 <div className="rs-kpi">
                   <div className="rs-kpi-label">Trips in this direction</div>
                   <div className="rs-kpi-value">{dirTrips}</div>
-                  <div className="rs-kpi-sub">The denominator for “trips that stopped”.{a.truncated ? " Stop areas use the most recent 50." : ""}</div>
+                  <div className="rs-kpi-sub">The denominator for “trips that stopped”.{a.coverage ? (a.coverage.trips_included === 1 ? " That one trip is included." : ` All ${a.coverage.trips_included} are included.`) : ""}</div>
                 </div>
               </div>
 
@@ -253,7 +262,7 @@ export default function AdminStopZones() {
                           dashArray: f.verified ? null : "3 3",
                         }}
                       >
-                        <Tooltip direction="top">{f.label.text} · {f.trips ?? "—"} of {dirTrips} trips</Tooltip>
+                        <Tooltip direction="top">{f.label.text} · {f.trips ?? "—"} of {dirTrips} trips · {capacityStatus(f.meanLoad).label.toLowerCase()}</Tooltip>
                       </CircleMarker>
                     ))}
                   </MapContainer>
@@ -270,7 +279,7 @@ export default function AdminStopZones() {
               />
               {verified.length === 0
                 ? <p className="rs-muted">None of this day's stop areas sits at a verified stop.</p>
-                : <div className="rs-panel rs-panel--flush"><AreaTable rows={verified} dirTrips={dirTrips} onPick={(f) => { setFocus(f); window.scrollTo?.({ top: 0, behavior: "smooth" }); }} caption="Stop areas at verified stops" /></div>}
+                : <div className="rs-panel rs-panel--flush"><AreaTable rows={verified} dirTrips={dirTrips} onPick={pick} caption="Stop areas at verified stops" /></div>}
 
               <SectionHeader
                 title="Inferred stop areas"
@@ -278,12 +287,13 @@ export default function AdminStopZones() {
               />
               {inferred.length === 0
                 ? <p className="rs-muted">No inferred stop areas.</p>
-                : <div className="rs-panel rs-panel--flush"><AreaTable rows={inferred} dirTrips={dirTrips} onPick={(f) => { setFocus(f); window.scrollTo?.({ top: 0, behavior: "smooth" }); }} caption="Inferred stop areas" /></div>}
+                : <div className="rs-panel rs-panel--flush"><AreaTable rows={inferred} dirTrips={dirTrips} onPick={pick} caption="Inferred stop areas" /></div>}
 
               <p className="rs-scope-rule" style={{ marginTop: 10 }}>
                 Trips that stopped and stop visits are the evidence; GPS readings are shown only for reference,
-                since a vehicle waiting at one place logs a reading every few seconds. Mean load is occupancy as {" "}
-                % of seats over the readings at that place ({fmtPct(summary.totals.mean_load_factor_pct)} across all readings on this selection).
+                since a vehicle waiting at one place logs a reading every few seconds. Mean load is recorded
+                occupancy as % of each trip's recorded seats over the readings taken during those stops
+                ({fmtPct(summary.totals.mean_load_factor_pct)} over all readings in this selection). {a.data?.method}
               </p>
             </>
           )}
@@ -299,7 +309,7 @@ export default function AdminStopZones() {
       </div>
 
       <HowCalculated
-        keys={["stopArea", "serviceDay", "reading", "loadFactor"]}
+        keys={["stopArea", "eligibility", "serviceDay", "reading", "loadFactor"]}
         extra={<li>A stop visit is one continuous stay of one trip in a stop area; a gap of more than 3 minutes starts a new visit.</li>}
       />
 

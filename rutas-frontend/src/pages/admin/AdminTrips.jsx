@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { deleteTrip, exportTrip, importTripCSV, getRawLogs } from "../../services/api";
 import TripMap from "../TripMap";
 import {
-  DIRECTION_LABEL, fmtDay, fmtPct, manilaTime, plural,
+  DIRECTION_LABEL, fmtDay, fmtPct, manilaTime, plural, describeScope,
 } from "../../utils/serviceScope";
 import {
   AdminPageHeader, EmptyState, ErrorState, SkeletonMetrics,
@@ -26,7 +26,9 @@ import "../AdminDashboard.css";
  *
  * Single-trip analysis lives here (detail panel and Trip Map), never as the
  * default scope of a route-wide page. ?trip=<id> opens a trip directly
- * (old /analytics?trip= links redirect here).
+ * (old /analytics?trip= links redirect here); if it is outside the selected
+ * days the page says so. With no dates in the URL the list covers the
+ * 92 service days ending on the latest day with completed trips.
  */
 
 const PAGE_SIZE = 25;
@@ -52,7 +54,7 @@ function TripDetail({ t, onMap, onExport, onDelete, busy }) {
     ["Ended (Manila)", t.end_time ? manilaTime(t.end_time) : "—"],
     ["Duration", t.duration_min != null ? `${Math.round(t.duration_min)} min` : "—"],
     ["Readings", t.readings.toLocaleString()],
-    ["Seats recorded", t.capacity],
+    ["Seats recorded", t.capacity ?? "Not recorded"],
     ["Most aboard at once", t.max_occupancy ?? "—"],
     ["Readings above seats", fmtPct(t.above_capacity_pct, 0, "—")],
     ["GPS accuracy", t.readings
@@ -64,10 +66,10 @@ function TripDetail({ t, onMap, onExport, onDelete, busy }) {
       <dl className="rs-detail-grid">
         {facts.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}
       </dl>
-      {t.max_occupancy != null && t.max_occupancy > t.capacity + 10 && (
-        <p className="rs-thin" style={{ whiteSpace: "normal", marginBottom: 8 }}>
-          At least one reading had more than {t.capacity + 10} passengers aboard — more than a {t.capacity}-seat
-          jeepney can usually carry. Check the conductor's counts for this trip.
+      {t.max_occupancy != null && t.capacity && t.max_occupancy > t.capacity && (
+        <p className="rs-muted" style={{ marginBottom: 8 }}>
+          The highest recorded count was {t.max_occupancy} on {t.capacity} recorded seats
+          ({fmtPct(t.above_capacity_pct, 0, "—")} of readings above the seats).
         </p>
       )}
       {t.status === "COMPLETED" && t.readings > 0 && (
@@ -90,7 +92,7 @@ function TripDetail({ t, onMap, onExport, onDelete, busy }) {
 
 export default function AdminTrips() {
   const { scope, setScope, availableDays, summary, error, loading, reload, params } =
-    useServiceScope({ allowAll: true, allDaysByDefault: true });
+    useServiceScope({ allowAll: true, spanDays: 92 });
 
   const [search, setSearch] = useState("");
   const [countedF, setCountedF] = useState("all");
@@ -182,10 +184,18 @@ export default function AdminTrips() {
 
         <ScopeBar
           scope={scope} setScope={setScope} availableDays={availableDays} summary={summary}
-          allowAllDays onRefresh={reload} refreshing={loading}
+          onRefresh={reload} refreshing={loading}
         />
 
         {msg && <div className={`admin-msg ${msg.type}`} role="status" style={{ marginBottom: 14 }}>{msg.text}</div>}
+        {summary && wanted && !rows.some((t) => t.trip_id === wanted) && (
+          <div className="rs-provenance" role="note">
+            <div className="rs-provenance-body">
+              Trip <code>{wanted}</code> is not in the selected days ({describeScope(scope)}). Choose the day it
+              ran on above to open it.
+            </div>
+          </div>
+        )}
         {error && <ErrorState title="Trips unavailable" body={error} onRetry={reload} />}
         {loading && !error && <SkeletonMetrics count={3} />}
 

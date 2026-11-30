@@ -47,16 +47,6 @@
   flex: none;
 }
 
-/* Empty state */
-.admin-map-empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 48px;
-}
-
 /* Legend strip below map */
 /* The legend is the page's key, so it is readable text, not a colour
    strip. Every row pairs a mark with a word and the occupancy band it
@@ -155,15 +145,6 @@
   flex: 0 0 auto;
 }
 
-.admin-map-row-square {
-  width: 9px;
-  height: 9px;
-  border: 2px solid;
-  border-radius: 2px;
-  background: rgba(124, 196, 250, 0.18);
-  flex: 0 0 auto;
-}
-
 .admin-map-row-name {
   flex: 1;
   min-width: 0;
@@ -180,8 +161,6 @@
   white-space: normal;
   text-overflow: clip;
 }
-
-.admin-map-row-meta { color: rgba(255, 255, 255, 0.50); }
 
 /* Hotspot rows carry two lines, so nothing has to be ellipsised away. */
 .admin-map-row-kind {
@@ -201,14 +180,6 @@
   white-space: nowrap;
 }
 
-.admin-map-row-chip {
-  flex: 0 0 auto;
-  font-size: 9px;
-  font-weight: 700;
-  padding: 1px 5px;
-  border-radius: 3px;
-}
-
 /* Reviewed zones carry their tier as plain text: on this page colour
    belongs to the detected hotspots. */
 .admin-map-row-plain {
@@ -225,13 +196,6 @@
   color: rgba(255, 255, 255, 0.62);
 }
 
-.admin-map-dataset-note ul {
-  margin: 6px 0 0;
-  padding-left: 16px;
-}
-
-.admin-map-dataset-note li { margin-bottom: 3px; }
-
 /* ── Right panel ──────────────────────────────────────────────────────────── */
 .admin-map-panel {
   width: 300px;
@@ -242,15 +206,6 @@
   background: rgba(0, 0, 0, 0.12);
   /* No overflow and no height: the panel is as tall as its content and the
      page scrolls. */
-}
-
-.admin-map-panel-cards {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  padding: 14px 14px 10px;
-  flex-shrink: 0;
-  border-bottom: 1px solid rgba(255,255,255,0.08);
 }
 
 /* No flex:1 and no overflow-y — that pair was the inner scrollbar. */
@@ -291,42 +246,6 @@
   color: rgba(255, 255, 255, 0.52);
 }
 
-/* ── List tabs ────────────────────────────────────────────────────────────
-   One list visible at a time, so neither needs its own scroll area. */
-.admin-map-tabs {
-  display: flex;
-  gap: 6px;
-  padding: 12px 14px 0;
-}
-
-.admin-map-tab {
-  flex: 1 1 0;
-  min-width: 0;
-  padding: 7px 8px;
-  font-family: var(--font);
-  font-size: 10.5px;
-  font-weight: 700;
-  line-height: 1.3;
-  color: rgba(255, 255, 255, 0.55);
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.10);
-  border-radius: 8px;
-  cursor: pointer;
-}
-
-.admin-map-tab:hover { color: rgba(255, 255, 255, 0.85); }
-
-.admin-map-tab.is-active {
-  color: #ffffff;
-  background: rgba(124, 196, 250, 0.16);
-  border-color: rgba(124, 196, 250, 0.48);
-}
-
-.admin-map-tab:focus-visible {
-  outline: 2px solid #7cc4fa;
-  outline-offset: 2px;
-}
-
 /* ── Direction scope banner ───────────────────────────────────────────────
    The panel's figures cover the selected direction only, which is roughly
    half the dataset. Without this the counts read as corridor totals and
@@ -356,23 +275,6 @@
   font-size: 10.5px;
   line-height: 1.45;
   color: rgba(255, 255, 255, 0.62);
-}
-
-/* Published zones vs detected clusters. Set apart from the scope note above
-   so it reads as a definition rather than more provenance text. */
-.admin-map-dataset-note {
-  margin-top: 8px;
-  padding: 7px 9px;
-  font-size: 10.5px;
-  line-height: 1.5;
-  color: rgba(255, 255, 255, 0.78);
-  background: rgba(66, 165, 245, 0.08);
-  border: 1px solid rgba(66, 165, 245, 0.30);
-  border-radius: 7px;
-}
-
-.admin-map-dataset-note strong {
-  color: rgba(255, 255, 255, 0.95);
 }
 
 /* ── Leaflet popup dark theme override ───────────────────────────────────── */
@@ -487,11 +389,6 @@
     flex: none;
   }
 
-  .admin-map-empty {
-    min-height: 320px;
-    padding: 32px 20px;
-  }
-
   /* Legend sits under the map, wrapping rather than colliding. */
   .admin-map-legend { padding: 10px 16px 11px; }
 
@@ -511,9 +408,6 @@
     border-top: 1px solid rgba(255, 255, 255, 0.08);
   }
 
-  /* Tap targets, not pointer targets, at this width. */
-  .admin-map-tab { min-height: 44px; }
-
   .admin-map-row { min-height: 44px; }
 
   .admin-topbar {
@@ -531,10 +425,6 @@
     height: 340px;
     min-height: 340px;
     flex: none;
-  }
-
-  .admin-map-panel-cards {
-    padding: 12px 12px 8px;
   }
 }
 
