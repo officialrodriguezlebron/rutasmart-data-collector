@@ -11,6 +11,8 @@
  * Everything here is pure, so it is unit-tested (serviceScope.test.js).
  */
 
+import { zoneDisplayName } from "./adminFormatters.js";
+
 export const TIMEZONE = "Asia/Manila";
 
 export const DIRECTIONS = ["MALANDAY-RECTO", "RECTO-MALANDAY"];
@@ -216,14 +218,13 @@ export function peakWindow(summary, direction) {
 }
 
 /**
- * The inspector's name for a stop area, from hotspotLabel(). The shared
- * generic label ("Demand hotspot at lat, lon", which the backend also uses
- * for published passenger-map zones) is shown here as "Unnamed stop area at
- * lat, lon": a place vehicles stopped is not measured demand.
+ * The inspector's name for a stop area. Generic names are already "Unnamed
+ * stop area at lat, lon" (backend and hotspotLabel, which also relabels the
+ * legacy "Demand hotspot" wording); kept as the single hook the pages use.
  */
 export function stopAreaLabel(hl) {
   if (hl?.source !== "GENERIC") return hl;
-  return { ...hl, text: String(hl.text).replace(/^Demand hotspot/, "Unnamed stop area") };
+  return { ...hl, text: zoneDisplayName(String(hl.text)) };
 }
 
 /**

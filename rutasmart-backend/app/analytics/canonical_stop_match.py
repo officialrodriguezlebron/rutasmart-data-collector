@@ -23,7 +23,7 @@ Every hotspot gets a non-empty label; `label_source` says where it came from:
     ROAD                UNNAMED, but the centroid is unmistakably on one named
                         road of the route (app/analytics/route_roads.py):
                         "Along <road>" — a road, not a stop or a landmark
-    GENERIC             UNNAMED otherwise: "Demand hotspot at <lat>, <lon>",
+    GENERIC             UNNAMED otherwise: "Unnamed stop area at <lat>, <lon>",
                         stable because it is derived from the centroid only
 
 A name means "this hotspot lies within the naming radius of this verified
@@ -109,12 +109,20 @@ BOTH = "BOTH"
 BAND_NAMED, BAND_NEAR, BAND_UNNAMED = "NAMED", "NEAR", "UNNAMED"
 SOURCE_STOP, SOURCE_NEAR, SOURCE_ROAD, SOURCE_GENERIC = (
     "VERIFIED_STOP", "NEAR_VERIFIED_STOP", "ROAD", "GENERIC")
-INVALID_LABEL = "Demand hotspot (no valid coordinate)"
+# A detected cluster is a place vehicles stopped; that alone does not show
+# passenger demand, so the fallback name says "stop area". Names are computed
+# when zones are read (published_stop_zones stores no name), so this renames
+# existing published zones too without touching stored records.
+# (Before 2026-11-30 the prefix was "Demand hotspot"; a frontend served by an
+# older backend relabels that wording for display, see adminFormatters.js.)
+GENERIC_PREFIX = "Unnamed stop area"
+INVALID_LABEL = GENERIC_PREFIX + " (no valid coordinate)"
 
 
 def generic_label(lat: float, lon: float) -> str:
     """Stable last-resort label: from the centroid alone, never from run order."""
-    return "Demand hotspot at %.4f, %.4f" % (lat, lon)
+    return "%s at %.4f, %.4f" % (GENERIC_PREFIX, lat, lon)
+
 
 
 # ── Registry ──────────────────────────────────────────────────────────────────

@@ -23,6 +23,10 @@ L.Icon.Default.mergeOptions({
 
 import { CORRIDOR, RETURN_CORRIDOR } from "../data/corridor";
 import { getPublicStopZones } from "../services/api";
+import { zoneDisplayName } from "../utils/adminFormatters";
+
+/** Text for the Leaflet tooltip HTML string. */
+const esc = (t) => String(t).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 const DIR_LABELS = {
   "MALANDAY-RECTO": "Malanday → Recto",
@@ -178,7 +182,7 @@ function PassengerMap({ zones, direction, onClose }) {
       dot.bindTooltip(`
         <div style="font-family:'DM Sans',sans-serif;min-width:190px;line-height:1.6;padding:4px 2px">
           <div style="font-weight:800;font-size:13px;color:#111;margin-bottom:2px">
-            ${zone.name || "Boarding stop"}
+            ${esc(zoneDisplayName(zone.name) || "Boarding stop")}
           </div>
           <div style="font-size:11px;color:#666;margin-bottom:3px">
             ${tier.badge}${isTop?" · Busiest on route":""}
@@ -272,7 +276,7 @@ function PassengerMap({ zones, direction, onClose }) {
           flexShrink:0, zIndex:2 }}>
           <div style={{ flex:1 }}>
             <div style={{ fontWeight:800, fontSize:15, color:"#fff", marginBottom:2 }}>
-              {selZone.name || selTier.badge}
+              {zoneDisplayName(selZone.name) || selTier.badge}
               {selZone.rank===1 && <span style={{ color:"#ffd60a", marginLeft:8, fontSize:12 }}>Busiest on route</span>}
             </div>
             <div style={{ fontSize:12, color:`${selTier.color}cc`, fontWeight:700, marginBottom:4 }}>

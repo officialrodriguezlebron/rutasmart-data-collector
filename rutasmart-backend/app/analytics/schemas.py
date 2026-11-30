@@ -47,7 +47,7 @@ class CanonicalStopMatchOut(BaseModel):
     # the same place; their analytics stay separate.
     physical_location_id:      Optional[str]   = None
     # Where display_name came from: VERIFIED_STOP | NEAR_VERIFIED_STOP |
-    # ROAD | GENERIC. ROAD ("Along <road>") and GENERIC ("Demand hotspot at
+    # ROAD | GENERIC. ROAD ("Along <road>") and GENERIC ("Unnamed stop area at
     # <lat>, <lon>") are UNNAMED fallbacks, never a verified stop.
     label_source:              str             = ""
     road_name:                 Optional[str]   = None

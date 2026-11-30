@@ -57,7 +57,7 @@ export const phtTimeStr = (utcStr) => {
  *   NEAR             75–150 m, tied or contested         "Near Mercury Drug Store (Malanday)"
  *   UNNAMED · ROAD   no verified stop, but unmistakably   "Along MacArthur Highway"
  *                    on one named road of the route
- *   UNNAMED · GENERIC otherwise, from the centroid only   "Demand hotspot at 14.6196, 120.9820"
+ *   UNNAMED · GENERIC otherwise, from the centroid only   "Unnamed stop area at 14.6196, 120.9820"
  *
  * ROAD and GENERIC are never presented as a verified stop. A missing,
  * malformed or obsolete payload (an older backend, a stale field_stop_match)
@@ -68,7 +68,19 @@ export const HOTSPOT_BAND = { NAMED: "NAMED", NEAR: "NEAR", UNNAMED: "UNNAMED" }
 export const HOTSPOT_SOURCE = {
   STOP: "VERIFIED_STOP", NEAR: "NEAR_VERIFIED_STOP", ROAD: "ROAD", GENERIC: "GENERIC",
 };
-export const GENERIC_HOTSPOT_PREFIX = "Demand hotspot";
+export const GENERIC_HOTSPOT_PREFIX = "Unnamed stop area";
+/** The generic wording before 2026-11-30. A vehicle stop does not show
+ *  passenger demand, so it is never displayed; an older backend may still
+ *  send it while deployments catch up. */
+export const LEGACY_GENERIC_PREFIX = "Demand hotspot";
+
+/** A zone / hotspot name as displayed: a legacy "Demand hotspot at …" name
+ *  reads "Unnamed stop area at …"; every other name is unchanged. */
+export function zoneDisplayName(name) {
+  return typeof name === "string" && name.startsWith(LEGACY_GENERIC_PREFIX)
+    ? GENERIC_HOTSPOT_PREFIX + name.slice(LEGACY_GENERIC_PREFIX.length)
+    : name;
+}
 
 /** Same text as the backend's generic_label(): stable, from the centroid alone. */
 export function genericHotspotLabel(cluster) {
@@ -84,7 +96,7 @@ const NO_STOP = "No verified stop within 150 m";
 export function hotspotLabel(match, cluster) {
   const band = match?.band;
   const name = typeof match?.canonical_name === "string" ? match.canonical_name.trim() : "";
-  const shown = typeof match?.display_name === "string" ? match.display_name.trim() : "";
+  const shown = typeof match?.display_name === "string" ? zoneDisplayName(match.display_name.trim()) : "";
   const d = match?.distance_m;
   const metres = Number.isFinite(d) ? Math.round(d) : null;
   const base = { alternative: null, contested: false, physicalLocationId: null };

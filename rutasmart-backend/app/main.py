@@ -422,7 +422,10 @@ async def import_trip_csv(request: Request, file: UploadFile = File(...),
         raise HTTPException(status_code=400, detail="CSV must be UTF-8 encoded")
 
     reader = csv.DictReader(io.StringIO(content))
-    rows   = list(reader)
+    # Undo the export's spreadsheet formula protection (app/csv_safety.py) so
+    # a RutaSmart export imports back with its original text values.
+    from app.csv_safety import unescape_cell
+    rows   = [{k: unescape_cell(v) for k, v in r.items()} for r in reader]
 
     if not rows:
         raise HTTPException(status_code=400, detail="CSV is empty")

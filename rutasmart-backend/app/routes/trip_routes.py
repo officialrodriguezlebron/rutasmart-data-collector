@@ -9,6 +9,7 @@ from app.models.trip import Trip, TripStatusEnum
 from app.models.gps_log import GPSLog
 from app.schemas.trip_schema import TripStartRequest, TripStartResponse
 from app.security import require_role
+from app.csv_safety import escape_cell
 
 logger  = logging.getLogger(__name__)
 router  = APIRouter(prefix="/trip", tags=["Trip Management"])
@@ -179,9 +180,11 @@ def export_trip_csv(trip_id: str, db: Session = Depends(get_db)):
     def _utc(ts):
         return ts.isoformat() + "Z" if ts else None
 
-    # Rows
+    # Rows. Client-supplied text (log_id, trip_id, device_id) is protected
+    # against spreadsheet formula execution while writing only; stored values
+    # are untouched and the CSV importer reverses it exactly (app/csv_safety.py).
     for log in logs:
-        writer.writerow([
+        writer.writerow([escape_cell(v) for v in [
             log.log_id,
             log.trip_id,
             log.device_id,
@@ -195,7 +198,7 @@ def export_trip_csv(trip_id: str, db: Session = Depends(get_db)):
             _utc(log.gps_timestamp),
             log.client_seq,
             _utc(log.client_online_event_at),
-        ])
+        ]])
 
     output.seek(0)
 

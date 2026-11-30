@@ -134,7 +134,7 @@ def test_no_road_is_guessed_at_a_road_change_or_off_the_route(point, direction):
     assert rr.road_at(*point, direction) is None
     m = name_hotspot(*point, direction, csm.CANDIDATES)
     assert (m.band, m.label_source) == (BAND_UNNAMED, SOURCE_GENERIC)
-    assert m.display_name == generic_label(*point) == "Demand hotspot at %.4f, %.4f" % point
+    assert m.display_name == generic_label(*point) == "Unnamed stop area at %.4f, %.4f" % point
 
 
 def test_generic_label_is_stable_and_never_blank():

@@ -7,7 +7,7 @@ import StopZonePublishPreview from "../../components/StopZonePublishPreview";
 import { getPublishedStops } from "../../services/api";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../../config/basemap";
 import { useRouteLine } from "../../components/map/useRouteLine";
-import { hotspotLabel, phtDateStr } from "../../utils/adminFormatters";
+import { hotspotLabel, phtDateStr, zoneDisplayName } from "../../utils/adminFormatters";
 import { markerPosition } from "../../utils/mapPresentation";
 import {
   DIRECTION_LABEL, fmtPct, plural, windowLabel, describeScope, scopedPath,
@@ -85,7 +85,7 @@ function PublishedZones({ direction, token }) {
             {d.stop_zones.map((z) => (
               <tr key={z.cluster_id}>
                 <td data-label="#" className="rs-rank">{z.rank}</td>
-                <td data-label="Zone">{z.name}</td>
+                <td data-label="Zone">{zoneDisplayName(z.name)}</td>
                 <td data-label="Mean load"><LoadValue pct={z.load_factor_pct} /></td>
               </tr>
             ))}

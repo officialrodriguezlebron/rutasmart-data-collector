@@ -351,3 +351,8 @@ test("inspector pages never name a stop area a 'demand hotspot' or the heat 'dem
     assert.match(code(f), /stopAreaLabel\(hotspotLabel\(c\.canonical_stop_match, c\)\)/, f);
   }
 });
+
+test("frontend CSV guard matches the backend rule (leading spaces / apostrophes before a formula)", () => {
+  for (const v of ["  =1+1", " \t@x", "'=already", "''+x"]) assert.equal(csvCell(v), v.includes(",") || /["\r\n]/.test(v) ? csvCell(v) : `'${v}`, v);
+  for (const v of ["a=b", "x-1", "O'Neil", "'quoted", "  -5"]) assert.equal(csvCell(v), v, v);
+});

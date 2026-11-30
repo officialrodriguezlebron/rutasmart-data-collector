@@ -5,6 +5,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import {
   hotspotLabel, HOTSPOT_BAND, HOTSPOT_LABEL_TONE, HOTSPOT_SOURCE, genericHotspotLabel, DEMAND_COLOR,
+  zoneDisplayName,
 } from "./adminFormatters.js";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../config/basemap.js";
 
@@ -54,9 +55,9 @@ test("an unmatched hotspot on the route is named after its road, not as a stop",
 });
 
 test("an unmatched hotspot off any named road gets the stable centroid label", () => {
-  const l = hotspotLabel({ band: "UNNAMED", display_name: "Demand hotspot at 14.6196, 120.9820",
+  const l = hotspotLabel({ band: "UNNAMED", display_name: "Unnamed stop area at 14.6196, 120.9820",
     label_source: "GENERIC", distance_m: 255.2 }, cluster);
-  assert.equal(l.text, "Demand hotspot at 14.6196, 120.9820");
+  assert.equal(l.text, "Unnamed stop area at 14.6196, 120.9820");
   assert.equal(l.text, genericHotspotLabel(cluster));        // same text as the backend
   assert.equal(l.source, HOTSPOT_SOURCE.GENERIC);
   assert.equal(l.tone, "unnamed");
@@ -75,12 +76,31 @@ test("no payload ever renders as blank or as the old Unnamed wording", () => {
   for (const m of payloads) {
     const l = hotspotLabel(m, cluster);
     assert.equal(l.text, genericHotspotLabel(cluster), JSON.stringify(m));
-    assert.ok(l.text.trim() && !/Unnamed/.test(l.text));
+    assert.ok(l.text.trim() && !/Unnamed demand hotspot|Demand hotspot/.test(l.text));
     assert.equal(l.physicalLocationId, null);
   }
   // without a cluster the label is still non-empty
-  assert.equal(hotspotLabel(null).text, "Demand hotspot");
-  assert.equal(hotspotLabel(null, { cluster_id: 3 }).text, "Demand hotspot 3");
+  assert.equal(hotspotLabel(null).text, "Unnamed stop area");
+  assert.equal(hotspotLabel(null, { cluster_id: 3 }).text, "Unnamed stop area 3");
+});
+
+test("a legacy 'Demand hotspot at …' name from an older backend is shown as a stop area", () => {
+  const legacy = hotspotLabel({ band: "UNNAMED", display_name: "Demand hotspot at 14.6196, 120.9820",
+    label_source: "GENERIC", distance_m: 255.2 }, cluster);
+  assert.equal(legacy.text, "Unnamed stop area at 14.6196, 120.9820");
+  assert.equal(legacy.source, HOTSPOT_SOURCE.GENERIC);
+  assert.equal(zoneDisplayName("Demand hotspot at 14.6196, 120.9820"), "Unnamed stop area at 14.6196, 120.9820");
+  assert.equal(zoneDisplayName("Demand hotspot (no valid coordinate)"), "Unnamed stop area (no valid coordinate)");
+  for (const keep of ["Monumento LRT", "Near Mercury Drug Store (Malanday)", "Along MacArthur Highway", "", null, undefined]) {
+    assert.equal(zoneDisplayName(keep), keep);
+  }
+});
+
+test("every published-name display relabels legacy names", () => {
+  assert.match(read("pages/StopZoneMap.jsx"), /esc\(zoneDisplayName\(zone\.name\) \|\| "Boarding stop"\)/);   // public tooltip
+  assert.match(read("pages/StopZoneMap.jsx"), /\{zoneDisplayName\(selZone\.name\) \|\| selTier\.badge\}/);   // public panel
+  assert.match(read("pages/admin/AdminStopZones.jsx"), /\{zoneDisplayName\(z\.name\)\}/);                      // admin table
+  assert.match(read("utils/adminFormatters.js"), /zoneDisplayName\(match\.display_name\.trim\(\)\)/);           // preview, maps
 });
 
 test("the generic label is stable: the same centroid always gives the same text", () => {
