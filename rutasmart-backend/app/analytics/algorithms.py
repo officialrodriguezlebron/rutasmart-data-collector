@@ -372,6 +372,42 @@ class StopCluster:
     # TRUE_STOP      avg_v < 0.3 m/s  — stationary boarding zone
     # CREEPING_QUEUE 0.3 ≤ avg_v ≤ 1.0 m/s — slow queue near terminal
     # MOVING         avg_v > 1.0 m/s  — jeepney in motion, treat as noise
+    # ── Support (descriptive; never changes the clustering) ───────────────
+    # How much independent evidence sits behind the cluster. A stopped
+    # vehicle logs a reading every few seconds, so point_count measures
+    # dwell time, not how often the place is used. These count distinct
+    # trips and distinct visits instead. None when not computed.
+    trip_ids: Optional[List[str]] = None       # distinct member trips, sorted
+    visit_count: Optional[int] = None          # member runs split by VISIT_GAP_S
+    trips_by_period: Optional[dict] = None     # period -> distinct trips
+
+
+# A new visit starts when the same trip's member readings are more than this
+# many seconds apart (a vehicle that leaves and comes back).
+VISIT_GAP_S = 180
+
+
+def cluster_support(cluster_pts: "List[GPSPoint]") -> dict:
+    """Distinct trips, distinct visits and distinct trips per operating period
+    for one cluster's member readings. Pure description of the members."""
+    by_trip: dict = {}
+    for p in cluster_pts:
+        by_trip.setdefault(p.trip_id, []).append(p.timestamp)
+    visits = 0
+    for times in by_trip.values():
+        times.sort()
+        visits += 1
+        for a, b in zip(times, times[1:]):
+            if (b - a).total_seconds() > VISIT_GAP_S:
+                visits += 1
+    per_period: dict = {}
+    for p in cluster_pts:
+        per_period.setdefault(categorise_time(p.timestamp), set()).add(p.trip_id)
+    return {
+        "trip_ids": sorted(by_trip),
+        "visit_count": visits,
+        "trips_by_period": {k: len(v) for k, v in per_period.items()},
+    }
 
 
 # ── Velocity helpers ──────────────────────────────────────────────────────────
@@ -573,6 +609,7 @@ def run_dbscan(
             noise_ratio_pct=round(noise_ratio * 100, 2),
             avg_velocity_ms=round(avg_vel, 3),
             cluster_type=c_type,
+            **cluster_support(cluster_pts),
         ))
 
     return {

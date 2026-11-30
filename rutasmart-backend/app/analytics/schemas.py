@@ -97,6 +97,15 @@ class StopClusterOut(BaseModel):
     display_longitude: Optional[float] = None
     route_offset_m:    Optional[float] = None
 
+    # SUPPORT, descriptive only (algorithms.cluster_support). point_count is
+    # GPS readings, which grows with dwell time; these count independent
+    # evidence. vehicle_count is set by the merged endpoint (distinct jeep
+    # codes of the member trips). None where not computed.
+    trip_count:      Optional[int] = None
+    visit_count:     Optional[int] = None
+    vehicle_count:   Optional[int] = None
+    trips_by_period: Optional[Dict[str, int]] = None
+
 
 class DBSCANResult(BaseModel):
     trip_id:      str

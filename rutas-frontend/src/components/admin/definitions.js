@@ -195,3 +195,21 @@ export function clusterActivityLabel(tier) {
   if (tier === "Moderate" || tier === "Medium") return "Moderate recorded activity";
   return "Lower recorded activity";
 }
+
+/** Plain-language definitions, shown once per page in a collapsible block. */
+export const METRIC_TEXT = {
+  reading:
+    "A reading is one GPS log: the vehicle's position plus the passenger count the conductor had entered at that moment. Readings arrive every few seconds.",
+  occupancy:
+    "Occupancy is the recorded passenger count. The app records how many people are aboard, not who boarded or alighted, so readings are never added up into passenger totals.",
+  loadFactor:
+    "Load factor = occupancy ÷ the vehicle's recorded seating capacity × 100. 100% means every seat is taken; above 100% means standing passengers (or a counting error).",
+  aggregation:
+    "Means are reading-weighted: every reading counts once, whichever trip it came from. Readings arrive at a near-constant interval, so this approximates a time-weighted mean. No figure averages trip averages.",
+  windows:
+    "Time windows (Manila time, non-overlapping): Morning Peak 06:00–08:59, Midday 09:00–15:59, Afternoon Peak 16:00–18:59, Off-Peak 19:00–05:59.",
+  stopArea:
+    "A stop area is a group of nearby places where vehicles stopped or crept along, found from GPS readings. It is not a confirmed official stop and not proof of passenger demand. It is ranked by the number of distinct trips that stopped there, not by GPS readings, because a parked vehicle logs a reading every few seconds.",
+  serviceDay:
+    "A service day is the Manila calendar date a trip started on.",
+};

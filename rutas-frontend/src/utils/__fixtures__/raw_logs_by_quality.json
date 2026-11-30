@@ -6,7 +6,8 @@
    "lon": 120.96,
    "occupancy": 0,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:00Z"
   },
   {
    "accuracy": 14.0,
@@ -14,7 +15,8 @@
    "lon": 120.96231,
    "occupancy": 31,
    "over_cap": true,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:03Z"
   },
   {
    "accuracy": 63.0,
@@ -22,7 +24,8 @@
    "lon": 120.96182,
    "occupancy": 10,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:06Z"
   },
   {
    "accuracy": 42.0,
@@ -30,7 +33,8 @@
    "lon": 120.96133,
    "occupancy": 23,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:00:09Z"
   },
   {
    "accuracy": 21.0,
@@ -38,7 +42,8 @@
    "lon": 120.96084,
    "occupancy": 2,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:00:12Z"
   },
   {
    "accuracy": 70.0,
@@ -46,7 +51,8 @@
    "lon": 120.96035,
    "occupancy": 15,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:15Z"
   },
   {
    "accuracy": 9.0,
@@ -54,7 +60,8 @@
    "lon": 120.96266,
    "occupancy": 12,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:18Z"
   },
   {
    "accuracy": 58.0,
@@ -62,7 +69,8 @@
    "lon": 120.96217,
    "occupancy": 25,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:00:21Z"
   },
   {
    "accuracy": 37.0,
@@ -70,7 +78,8 @@
    "lon": 120.96168,
    "occupancy": 4,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:00:24Z"
   },
   {
    "accuracy": 16.0,
@@ -78,7 +87,8 @@
    "lon": 120.96119,
    "occupancy": 17,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:27Z"
   },
   {
    "accuracy": 65.0,
@@ -86,7 +96,8 @@
    "lon": 120.9607,
    "occupancy": 30,
    "over_cap": true,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:00:30Z"
   },
   {
    "accuracy": 44.0,
@@ -94,7 +105,8 @@
    "lon": 120.96021,
    "occupancy": 9,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:00:33Z"
   },
   {
    "accuracy": 53.0,
@@ -102,7 +114,8 @@
    "lon": 120.96252,
    "occupancy": 6,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:00:36Z"
   },
   {
    "accuracy": 32.0,
@@ -110,7 +123,8 @@
    "lon": 120.96203,
    "occupancy": 19,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:39Z"
   },
   {
    "accuracy": 11.0,
@@ -118,7 +132,8 @@
    "lon": 120.96154,
    "occupancy": 32,
    "over_cap": true,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:42Z"
   },
   {
    "accuracy": 60.0,
@@ -126,7 +141,8 @@
    "lon": 120.96105,
    "occupancy": 11,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:00:45Z"
   },
   {
    "accuracy": 39.0,
@@ -134,7 +150,8 @@
    "lon": 120.96056,
    "occupancy": 24,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:48Z"
   },
   {
    "accuracy": 18.0,
@@ -142,7 +159,8 @@
    "lon": 120.96007,
    "occupancy": 3,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:00:51Z"
   },
   {
    "accuracy": 27.0,
@@ -150,7 +168,8 @@
    "lon": 120.96238,
    "occupancy": 0,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:00:54Z"
   },
   {
    "accuracy": 6.0,
@@ -158,7 +177,8 @@
    "lon": 120.96189,
    "occupancy": 13,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:00:57Z"
   },
   {
    "accuracy": 55.0,
@@ -166,7 +186,8 @@
    "lon": 120.9614,
    "occupancy": 26,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:01:00Z"
   },
   {
    "accuracy": 34.0,
@@ -174,7 +195,8 @@
    "lon": 120.96091,
    "occupancy": 5,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:01:03Z"
   },
   {
    "accuracy": 13.0,
@@ -182,7 +204,8 @@
    "lon": 120.96042,
    "occupancy": 18,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:01:06Z"
   },
   {
    "accuracy": 22.0,
@@ -190,7 +213,8 @@
    "lon": 120.96273,
    "occupancy": 15,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:01:09Z"
   },
   {
    "accuracy": 71.0,
@@ -198,7 +222,8 @@
    "lon": 120.96224,
    "occupancy": 28,
    "over_cap": true,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:01:12Z"
   },
   {
    "accuracy": 50.0,
@@ -206,7 +231,8 @@
    "lon": 120.96175,
    "occupancy": 7,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:01:15Z"
   },
   {
    "accuracy": 29.0,
@@ -214,7 +240,8 @@
    "lon": 120.96126,
    "occupancy": 20,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:01:18Z"
   },
   {
    "accuracy": 8.0,
@@ -222,7 +249,8 @@
    "lon": 120.96077,
    "occupancy": 33,
    "over_cap": true,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:01:21Z"
   },
   {
    "accuracy": 57.0,
@@ -230,7 +258,8 @@
    "lon": 120.96028,
    "occupancy": 12,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:01:24Z"
   },
   {
    "accuracy": 66.0,
@@ -238,7 +267,8 @@
    "lon": 120.96259,
    "occupancy": 9,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:01:27Z"
   },
   {
    "accuracy": 45.0,
@@ -246,7 +276,8 @@
    "lon": 120.9621,
    "occupancy": 22,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:01:30Z"
   },
   {
    "accuracy": 24.0,
@@ -254,7 +285,8 @@
    "lon": 120.96161,
    "occupancy": 1,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:01:33Z"
   },
   {
    "accuracy": 73.0,
@@ -262,7 +294,8 @@
    "lon": 120.96112,
    "occupancy": 14,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:01:36Z"
   },
   {
    "accuracy": 52.0,
@@ -270,7 +303,8 @@
    "lon": 120.96063,
    "occupancy": 27,
    "over_cap": true,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:01:39Z"
   },
   {
    "accuracy": 31.0,
@@ -278,7 +312,8 @@
    "lon": 120.96014,
    "occupancy": 6,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:01:42Z"
   },
   {
    "accuracy": 40.0,
@@ -286,7 +321,8 @@
    "lon": 120.96245,
    "occupancy": 3,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:01:45Z"
   },
   {
    "accuracy": 19.0,
@@ -294,7 +330,8 @@
    "lon": 120.96196,
    "occupancy": 16,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:01:48Z"
   },
   {
    "accuracy": 68.0,
@@ -302,7 +339,8 @@
    "lon": 120.96147,
    "occupancy": 29,
    "over_cap": true,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:01:51Z"
   },
   {
    "accuracy": 47.0,
@@ -310,7 +348,8 @@
    "lon": 120.96098,
    "occupancy": 8,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:01:54Z"
   },
   {
    "accuracy": 26.0,
@@ -318,7 +357,8 @@
    "lon": 120.96049,
    "occupancy": 21,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:01:57Z"
   }
  ],
  "good": [
@@ -328,7 +368,8 @@
    "lon": 120.96133,
    "occupancy": 23,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:00:09Z"
   },
   {
    "accuracy": 21.0,
@@ -336,7 +377,8 @@
    "lon": 120.96084,
    "occupancy": 2,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:00:12Z"
   },
   {
    "accuracy": 58.0,
@@ -344,7 +386,8 @@
    "lon": 120.96217,
    "occupancy": 25,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:00:21Z"
   },
   {
    "accuracy": 37.0,
@@ -352,7 +395,8 @@
    "lon": 120.96168,
    "occupancy": 4,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:00:24Z"
   },
   {
    "accuracy": 65.0,
@@ -360,7 +404,8 @@
    "lon": 120.9607,
    "occupancy": 30,
    "over_cap": true,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:00:30Z"
   },
   {
    "accuracy": 44.0,
@@ -368,7 +413,8 @@
    "lon": 120.96021,
    "occupancy": 9,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:00:33Z"
   },
   {
    "accuracy": 53.0,
@@ -376,7 +422,8 @@
    "lon": 120.96252,
    "occupancy": 6,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:00:36Z"
   },
   {
    "accuracy": 60.0,
@@ -384,7 +431,8 @@
    "lon": 120.96105,
    "occupancy": 11,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:00:45Z"
   },
   {
    "accuracy": 18.0,
@@ -392,7 +440,8 @@
    "lon": 120.96007,
    "occupancy": 3,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:00:51Z"
   },
   {
    "accuracy": 27.0,
@@ -400,7 +449,8 @@
    "lon": 120.96238,
    "occupancy": 0,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:00:54Z"
   },
   {
    "accuracy": 6.0,
@@ -408,7 +458,8 @@
    "lon": 120.96189,
    "occupancy": 13,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:00:57Z"
   },
   {
    "accuracy": 34.0,
@@ -416,7 +467,8 @@
    "lon": 120.96091,
    "occupancy": 5,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:01:03Z"
   },
   {
    "accuracy": 13.0,
@@ -424,7 +476,8 @@
    "lon": 120.96042,
    "occupancy": 18,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:01:06Z"
   },
   {
    "accuracy": 22.0,
@@ -432,7 +485,8 @@
    "lon": 120.96273,
    "occupancy": 15,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:01:09Z"
   },
   {
    "accuracy": 50.0,
@@ -440,7 +494,8 @@
    "lon": 120.96175,
    "occupancy": 7,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:01:15Z"
   },
   {
    "accuracy": 29.0,
@@ -448,7 +503,8 @@
    "lon": 120.96126,
    "occupancy": 20,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:01:18Z"
   },
   {
    "accuracy": 57.0,
@@ -456,7 +512,8 @@
    "lon": 120.96028,
    "occupancy": 12,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:01:24Z"
   },
   {
    "accuracy": 66.0,
@@ -464,7 +521,8 @@
    "lon": 120.96259,
    "occupancy": 9,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:01:27Z"
   },
   {
    "accuracy": 45.0,
@@ -472,7 +530,8 @@
    "lon": 120.9621,
    "occupancy": 22,
    "over_cap": false,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:01:30Z"
   },
   {
    "accuracy": 73.0,
@@ -480,7 +539,8 @@
    "lon": 120.96112,
    "occupancy": 14,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:01:36Z"
   },
   {
    "accuracy": 52.0,
@@ -488,7 +548,8 @@
    "lon": 120.96063,
    "occupancy": 27,
    "over_cap": true,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:01:39Z"
   },
   {
    "accuracy": 19.0,
@@ -496,7 +557,8 @@
    "lon": 120.96196,
    "occupancy": 16,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:01:48Z"
   },
   {
    "accuracy": 68.0,
@@ -504,7 +566,8 @@
    "lon": 120.96147,
    "occupancy": 29,
    "over_cap": true,
-   "quality": "GOOD"
+   "quality": "GOOD",
+   "timestamp": "2026-11-28T00:01:51Z"
   },
   {
    "accuracy": 26.0,
@@ -512,7 +575,8 @@
    "lon": 120.96049,
    "occupancy": 21,
    "over_cap": false,
-   "quality": "ACCEPTABLE"
+   "quality": "ACCEPTABLE",
+   "timestamp": "2026-11-28T00:01:57Z"
   }
  ],
  "poor": [
@@ -522,7 +586,8 @@
    "lon": 120.96,
    "occupancy": 0,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:00Z"
   },
   {
    "accuracy": 14.0,
@@ -530,7 +595,8 @@
    "lon": 120.96231,
    "occupancy": 31,
    "over_cap": true,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:03Z"
   },
   {
    "accuracy": 63.0,
@@ -538,7 +604,8 @@
    "lon": 120.96182,
    "occupancy": 10,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:06Z"
   },
   {
    "accuracy": 70.0,
@@ -546,7 +613,8 @@
    "lon": 120.96035,
    "occupancy": 15,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:15Z"
   },
   {
    "accuracy": 9.0,
@@ -554,7 +622,8 @@
    "lon": 120.96266,
    "occupancy": 12,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:18Z"
   },
   {
    "accuracy": 16.0,
@@ -562,7 +631,8 @@
    "lon": 120.96119,
    "occupancy": 17,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:27Z"
   },
   {
    "accuracy": 32.0,
@@ -570,7 +640,8 @@
    "lon": 120.96203,
    "occupancy": 19,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:39Z"
   },
   {
    "accuracy": 11.0,
@@ -578,7 +649,8 @@
    "lon": 120.96154,
    "occupancy": 32,
    "over_cap": true,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:42Z"
   },
   {
    "accuracy": 39.0,
@@ -586,7 +658,8 @@
    "lon": 120.96056,
    "occupancy": 24,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:00:48Z"
   },
   {
    "accuracy": 55.0,
@@ -594,7 +667,8 @@
    "lon": 120.9614,
    "occupancy": 26,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:01:00Z"
   },
   {
    "accuracy": 71.0,
@@ -602,7 +676,8 @@
    "lon": 120.96224,
    "occupancy": 28,
    "over_cap": true,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:01:12Z"
   },
   {
    "accuracy": 8.0,
@@ -610,7 +685,8 @@
    "lon": 120.96077,
    "occupancy": 33,
    "over_cap": true,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:01:21Z"
   },
   {
    "accuracy": 24.0,
@@ -618,7 +694,8 @@
    "lon": 120.96161,
    "occupancy": 1,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:01:33Z"
   },
   {
    "accuracy": 31.0,
@@ -626,7 +703,8 @@
    "lon": 120.96014,
    "occupancy": 6,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:01:42Z"
   },
   {
    "accuracy": 40.0,
@@ -634,7 +712,8 @@
    "lon": 120.96245,
    "occupancy": 3,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:01:45Z"
   },
   {
    "accuracy": 47.0,
@@ -642,7 +721,8 @@
    "lon": 120.96098,
    "occupancy": 8,
    "over_cap": false,
-   "quality": "POOR"
+   "quality": "POOR",
+   "timestamp": "2026-11-28T00:01:54Z"
   }
  ]
 }

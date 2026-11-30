@@ -195,6 +195,10 @@ def _cluster_to_dict(c) -> dict:
         "noise_ratio_pct": float(c.noise_ratio_pct),
         "avg_velocity_ms": float(c.avg_velocity_ms),
         "cluster_type":    c.cluster_type,
+        # Support counts (None when the producing algorithm did not compute them).
+        "trip_count":      len(c.trip_ids) if getattr(c, "trip_ids", None) is not None else None,
+        "visit_count":     getattr(c, "visit_count", None),
+        "trips_by_period": getattr(c, "trips_by_period", None),
     }
 
 
@@ -220,6 +224,66 @@ def get_canonical_stops(
                                     direction=s.direction, latitude=s.latitude, longitude=s.longitude,
                                     display_latitude=d_lat, display_longitude=d_lon, route_offset_m=off))
     return out
+
+
+# ── Service summary (single source for the inspector's route-wide figures) ───
+SUMMARY_MAX_DAYS = 92
+
+
+@router.get("/service-summary")
+@limiter.limit(ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+def get_service_summary(
+    request: Request,
+    date_from: Optional[str] = Query(default=None, description="Manila service day YYYY-MM-DD"),
+    date_to: Optional[str] = Query(default=None, description="Manila service day YYYY-MM-DD, inclusive"),
+    direction: str = Query(default="ALL", pattern="^(ALL|MALANDAY-RECTO|RECTO-MALANDAY)$"),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Trips, readings, time windows, daily comparison and per-trip data
+    quality for the selected Manila service days and direction. Read-only.
+    Definitions and the eligibility / aggregation rules are in
+    app/analytics/service_summary.py and are echoed in the response."""
+    from datetime import date as _date
+    from app.analytics import service_summary as ss
+
+    try:
+        d_from = _date.fromisoformat(date_from) if date_from else None
+        d_to = _date.fromisoformat(date_to) if date_to else None
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Dates must be YYYY-MM-DD.")
+    if d_from and d_to:
+        if d_to < d_from:
+            raise HTTPException(status_code=400, detail="date_to is before date_from.")
+        if (d_to - d_from).days + 1 > SUMMARY_MAX_DAYS:
+            raise HTTPException(status_code=400, detail=f"At most {SUMMARY_MAX_DAYS} service days per request.")
+
+    completed_starts = [
+        r[0] for r in db.query(Trip.start_time).filter(Trip.status == TripStatusEnum.COMPLETED).all()
+    ]
+    available = ss.available_days(completed_starts)
+
+    q = db.query(Trip)
+    start, end = ss.day_bounds_utc(date_from, date_to)
+    if start is not None:
+        q = q.filter(Trip.start_time >= start)
+    if end is not None:
+        q = q.filter(Trip.start_time < end)
+    if direction != "ALL":
+        q = q.filter(Trip.direction == direction)
+    trips = q.all()
+
+    readings: dict = {t.trip_id: [] for t in trips}
+    if trips:
+        rows = (
+            db.query(GPSLog.trip_id, GPSLog.timestamp, GPSLog.occupancy_count, GPSLog.gps_quality_flag)
+            .filter(GPSLog.trip_id.in_(list(readings)))
+            .all()
+        )
+        for tid, ts, occ, flag in rows:
+            readings[tid].append(ss.Reading(ts, int(occ or 0), str(getattr(flag, "value", flag))))
+
+    return ss.summarize(trips, readings, direction=direction,
+                        date_from=date_from, date_to=date_to, available_days=available)
 
 
 # ── The one display route (single source of truth for every map line) ────────
@@ -348,6 +412,10 @@ def run_merged_analytics(
     dbscan_raw   = run_dbscan(all_points, cap, eps_m, min_samples)
     clusters_out = [StopClusterOut(**_cluster_to_dict(c)) for c in dbscan_raw["clusters"]]
     _attach_canonical_names(clusters_out, dbscan_raw["clusters"], direction)
+    # Distinct vehicles behind each cluster: jeep codes of its member trips.
+    for out, raw in zip(clusters_out, dbscan_raw["clusters"]):
+        if raw.trip_ids is not None:
+            out.vehicle_count = len({trips_by_id[t].jeep_code for t in raw.trip_ids if t in trips_by_id})
 
     dbscan = DBSCANResult(
         trip_id=label, clusters=clusters_out,
@@ -589,6 +657,9 @@ def get_raw_logs(
                              if hasattr(log.gps_quality_flag, "value")
                              else log.gps_quality_flag),
             "over_cap":  log.over_capacity_flag,
+            # Server time (UTC, "Z") so a trip's occupancy can be drawn over
+            # time (Trips page). Additive; earlier fields unchanged.
+            "timestamp": log.timestamp.isoformat() + "Z" if log.timestamp else None,
         }
         for log in logs
     ]

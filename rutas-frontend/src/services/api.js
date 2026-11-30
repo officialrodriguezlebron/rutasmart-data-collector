@@ -195,6 +195,19 @@ export const logGPSBatch = (logs) =>
   API.post("/log/batch", { logs }, { headers: deviceHeaders() });
 
 // ── Analytics ──────────────────────────────────────────────────────────────
+/**
+ * Trips, readings, time windows, daily comparison and per-trip quality for a
+ * Manila service-day range and direction: the one source for the inspector
+ * pages' route-wide figures. Cached briefly per scope; Refresh forces.
+ */
+export const getServiceSummary = ({ dateFrom, dateTo, direction = "ALL" } = {}, { force = false } = {}) => {
+  const p = new URLSearchParams();
+  if (dateFrom) p.set("date_from", dateFrom);
+  if (dateTo) p.set("date_to", dateTo);
+  p.set("direction", direction);
+  const qs = p.toString();
+  return cached(`summary:${qs}`, () => API.get(`/analytics/service-summary?${qs}`), { force });
+};
 /** Route-constrained display paths + trip-aware demand segments (one direction). */
 export const getRouteDisplay = (tripIds, config = {}) =>
   API.get(`/analytics/route-display?trip_ids=${encodeURIComponent(tripIds)}`, config);

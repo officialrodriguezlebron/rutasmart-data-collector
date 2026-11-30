@@ -132,9 +132,13 @@ test("every label tone has a colour, separate from the demand palette", () => {
 
 const page = read("pages/admin/AdminMap.jsx");
 
-test("demand-tier colours are unchanged and still drive the marker fill", () => {
+test("marker colour is the stop area's occupancy band, never a demand tier", () => {
+  // The Normal/Moderate/High/Critical tiers classified per-reading occupancy,
+  // which is not a demand distribution; the inspector map no longer uses them.
   assert.deepEqual(DEMAND_COLOR, { Normal: "#30d158", Moderate: "#ffd60a", High: "#ff9f0a", Critical: "#ff453a" });
-  assert.match(page, /fillColor: DEMAND_COLOR\[c\.demand_tier\]/);
+  assert.match(page, /const st = capacityStatus\(c\.load_factor_pct\);/);
+  assert.match(page, /fillColor: st\.fill/);
+  assert.doesNotMatch(page, /DEMAND_COLOR|demand_tier/);
 });
 
 test("markers sit at the centroid's route display position, never on a stop coordinate", () => {
@@ -142,11 +146,14 @@ test("markers sit at the centroid's route display position, never on a stop coor
   assert.doesNotMatch(page, /canonical_stop_match[^\n]*\b(latitude|longitude)\b/);
 });
 
-test("marker tooltip, popup and sidebar all use the same label", () => {
-  assert.equal((page.match(/hotspotLabel\(c\.canonical_stop_match, c\)/g) || []).length, 2);  // marker + row
+test("marker tooltip, popup, list and findings all use the same label", () => {
+  // One label function, fed into the findings every view renders from.
+  assert.match(page, /const labelOf = \(c\) => hotspotLabel\(c\.canonical_stop_match, c\);/);
+  assert.equal((page.match(/hotspotLabel\(/g) || []).length, 1);
+  assert.match(page, /stopAreaFindings\(hotspots, \{ directionTrips: dirTrips, labelOf \}\)/);
   assert.match(page, /<Tooltip[^>]*>\{hl\.text\}<\/Tooltip>/);
   assert.match(page, /admin-map-popup-name">\{hl\.text\}/);
-  assert.match(page, /Detected hotspot \{c\.cluster_id\}/);   // identification kept
+  assert.match(page, /Stop area \{c\.cluster_id\}/);   // identification kept
   assert.doesNotMatch(page, /fieldStopLabel|field_stop_match/);
 });
 

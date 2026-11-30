@@ -18,6 +18,12 @@ export { LoadFactorBar, LoadFactorByPeriod, DemandDistribution, TimeDistribution
 export { useCorridorAnalytics, fetchMergedCorridor } from "./useCorridorAnalytics";
 export {
   DEF, TIER_DEFS, PERIOD_DEFS, PERIOD_ORDER, TIER_ORDER, OFFICIAL_DATASET,
-  capacityStatus,
+  capacityStatus, METRIC_TEXT,
   describeCluster, clusterActivityLabel,
 } from "./definitions";
+export { default as ScopeBar } from "./ScopeBar";
+export { useServiceScope, useStopAreas } from "./useServiceScope";
+export {
+  HowCalculated, LoadValue, WindowTable, DailyTable, AttentionList,
+} from "./Inspector";
+export { default as LoadFactorChart } from "./LoadFactorChart";

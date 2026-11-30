@@ -1,190 +1,140 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
-import { getAdminTrips, exportTrip } from "../../services/api";
-import { dirLabel, phtDateStr, phtTimeStr } from "../../utils/adminFormatters";
+import { exportTrip } from "../../services/api";
 import {
-  AdminPageHeader, SectionHeader, EmptyState, ErrorState, LoadingState,
+  DIRECTION_LABEL, fmtDay, manilaTime, describeScope, summaryCsvRows, scopedPath,
+} from "../../utils/serviceScope";
+import { downloadCsv } from "../../utils/csv";
+import {
+  AdminPageHeader, SectionHeader, EmptyState, ErrorState, SkeletonMetrics,
+  ScopeBar, useServiceScope,
 } from "../../components/admin";
 import "../AdminDashboard.css";
 
 /**
- * Export Data — per-trip CSV download.
+ * Export Data.
  *
- * This is the export path the manuscript documents in section 3.2.1: the
- * administrator exports the backend-processed record for a trip through
- * GET /trip/export/{trip_id}, which includes the GPS quality flag and the
- * over-capacity flag on every row.
- *
- * There is no corridor-wide CSV endpoint, so this page does not offer one.
- * Exporting every trip in one file would need new backend work and is
- * recorded as a gap rather than faked by stitching responses together in
- * the browser.
+ * 1. Route summary (CSV) for the selected days and direction: built from
+ *    the same GET /analytics/service-summary response the inspector pages
+ *    render, so its labels, time zone, filters and totals match the screen.
+ * 2. Per-trip readings (CSV), unchanged: GET /trip/export/{trip_id}, the
+ *    backend-processed record with each reading's GPS quality and
+ *    over-capacity flags. Its timestamp columns are the stored server time
+ *    in UTC, which the page states.
+ * Stop-area findings are exported from Demand Hotspots, next to the list
+ * they describe.
  */
 export default function AdminExport() {
-  const [trips, setTrips] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
+  const { scope, setScope, availableDays, summary, error, loading, reload } =
+    useServiceScope({ allowAll: true, allDaysByDefault: true });
   const [busy, setBusy] = useState(null);
-  const [direction, setDirection] = useState("ALL");
+  const [failed, setFailed] = useState(null);
 
-  // Bumping this re-runs the fetch. The effect only ever calls setState from
-  // an async callback, which keeps it out of the render path.
-  const [reloadToken, setReloadToken] = useState(0);
-  const reload = useCallback(() => {
-    // Safe here: this runs from a click, not from an effect body.
-    setError(null);
-    setLoading(true);
-    setReloadToken((n) => n + 1);
-  }, []);
+  const scopeText = scope.dateFrom ? describeScope(scope) : `All recorded days · ${DIRECTION_LABEL[scope.direction]}`;
+  const completed = (summary?.trips ?? []).filter((t) => t.status === "COMPLETED");
 
-  useEffect(() => {
-    let cancelled = false;
-    getAdminTrips()
-      .then((r) => { if (!cancelled) setTrips(Array.isArray(r.data) ? r.data : []); })
-      .catch(() => { if (!cancelled) setError("Could not reach the backend to load the trip list."); })
-      .finally(() => { if (!cancelled) setLoading(false); });
-    return () => { cancelled = true; };
-  }, [reloadToken]);
-
-  const rows = useMemo(() => {
-    const completed = trips.filter((t) => t.status === "COMPLETED");
-    return direction === "ALL"
-      ? completed
-      : completed.filter((t) => t.direction === direction);
-  }, [trips, direction]);
-
-  const download = (tripId) => {
-    setBusy(tripId);
-    exportTrip(tripId)
+  const download = (t) => {
+    setBusy(t.trip_id);
+    setFailed(null);
+    exportTrip(t.trip_id)
       .then((r) => {
         const url = URL.createObjectURL(new Blob([r.data], { type: "text/csv" }));
         const a = document.createElement("a");
         a.href = url;
-        a.download = `${tripId}.csv`;
+        a.download = `${t.trip_id}.csv`;
         document.body.appendChild(a);
         a.click();
         a.remove();
         URL.revokeObjectURL(url);
       })
-      .catch(() => window.alert("Export failed. The trip may no longer be available."))
+      .catch(() => setFailed(`Export of ${t.trip_id} failed. The trip may no longer be available.`))
       .finally(() => setBusy(null));
   };
+
+  const fileScope = scope.dateFrom ? `${scope.dateFrom}_${scope.dateTo}` : "all-days";
 
   return (
     <div>
       <AdminPageHeader
         title="Export Data"
-        subtitle={
-          "Download the backend-processed record for a completed trip as CSV. Each row " +
-          "carries its GPS quality flag and over-capacity flag, so the exported file " +
-          "matches what the analytics were computed from."
-        }
-        actions={<Link className="rs-btn" to="/admin/overview">Corridor Overview</Link>}
+        subtitle="Download the route summary shown on the inspector pages, or one trip's recorded readings."
+        actions={<Link className="rs-btn" to={scopedPath("/admin/overview", scope)}>Overview</Link>}
       />
 
-      <div className="rs-controls">
-        <div className="rs-field">
-          <label className="rs-field-label" htmlFor="ex-dir">Direction</label>
-          <select
-            id="ex-dir"
-            className="rs-select"
-            value={direction}
-            onChange={(e) => setDirection(e.target.value)}
-          >
-            <option value="ALL">Both directions</option>
-            <option value="MALANDAY-RECTO">Malanday to Recto</option>
-            <option value="RECTO-MALANDAY">Recto to Malanday</option>
-          </select>
-        </div>
-        <div className="rs-field">
-          <span className="rs-field-label">Available</span>
-          <span style={{ fontSize: 12.5, color: "var(--rs-text-2)", paddingBottom: 7 }}>
-            {loading ? "Loading…" : `${rows.length} completed trip${rows.length === 1 ? "" : "s"}`}
-          </span>
-        </div>
-        <button
-          type="button"
-          className="rs-btn"
-          onClick={reload}
-          disabled={loading}
-          style={{ marginLeft: "auto" }}
-        >
-          Refresh
-        </button>
-      </div>
+      <ScopeBar
+        scope={scope} setScope={setScope} availableDays={availableDays} summary={summary}
+        allowAllDays onRefresh={reload} refreshing={loading}
+      />
 
-      {error && <ErrorState title="Trip list unavailable" body={error} onRetry={reload} />}
-      {loading && !error && <LoadingState label="Loading completed trips" />}
+      {error && <ErrorState title="Data unavailable" body={error} onRetry={reload} />}
+      {loading && !error && <SkeletonMetrics count={2} />}
 
-      {!loading && !error && rows.length === 0 && (
-        <EmptyState
-          title="Nothing to export yet"
-          body={
-            "Only completed trips can be exported. Once a conductor finishes a recording, " +
-            "it will appear here."
-          }
-          action={<Link className="rs-btn" to="/admin/trips">Open Trips</Link>}
-        />
-      )}
-
-      {!loading && !error && rows.length > 0 && (
+      {summary && (
         <>
-          <SectionHeader
-            title="Completed trips"
-            note="One CSV per trip, via GET /trip/export/{trip_id}"
-          />
-          <div className="rs-panel rs-panel--flush">
-            <div className="rs-tablewrap">
-              <table className="rs-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Trip</th>
-                    <th scope="col">Date (PHT)</th>
-                    <th scope="col">Start</th>
-                    <th scope="col">Direction</th>
-                    <th scope="col">Jeep</th>
-                    <th scope="col" className="rs-num">Capacity</th>
-                    <th scope="col">Download</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {rows.map((t) => (
-                    <tr key={t.trip_id}>
-                      <td style={{ fontSize: 11, color: "var(--rs-text-3)" }}>{t.trip_id}</td>
-                      <td>{phtDateStr(t.start_time)}</td>
-                      <td>{phtTimeStr(t.start_time)}</td>
-                      <td>{dirLabel(t.direction)}</td>
-                      <td>{t.jeep_code || "—"}</td>
-                      <td className="rs-num">{t.official_capacity ?? "—"}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="rs-btn rs-btn--primary"
-                          style={{ padding: "4px 10px", fontSize: 11.5 }}
-                          onClick={() => download(t.trip_id)}
-                          disabled={busy === t.trip_id}
-                        >
-                          {busy === t.trip_id ? "Exporting…" : "CSV"}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+          <SectionHeader title="Route summary" note={scopeText} />
+          <div className="rs-panel">
+            <p className="rs-scope-rule" style={{ marginTop: 0 }}>
+              Totals, by direction, by time window and by service day, plus one row per trip with its data
+              quality and whether it was counted. Same figures and labels as Overview, Demand Hotspots and Trips;
+              times in Manila; empty windows written as “No observations”.
+            </p>
+            <button
+              type="button" className="rs-btn rs-btn--primary"
+              disabled={summary.trips.length === 0}
+              onClick={() => downloadCsv(`rutasmart_route_summary_${fileScope}_${scope.direction}.csv`, summaryCsvRows(summary, scopeText))}
+            >
+              Download route summary (CSV)
+            </button>
           </div>
 
-          <dl className="rs-deflist" style={{ marginTop: 16, maxWidth: "80ch" }}>
-            <div>
-              <b>Corridor-wide export.</b> Not available in the current API. There is no
-              endpoint that returns every trip in one file, so this page exports per trip
-              only. A combined export would require new backend work.
+          <SectionHeader title="Trip readings" note="One CSV per completed trip: every recorded reading." />
+          {failed && <div className="admin-msg error" role="alert" style={{ marginBottom: 12 }}>{failed}</div>}
+          {completed.length === 0 ? (
+            <EmptyState title="No completed trips in this selection" body="Only completed trips can be exported." />
+          ) : (
+            <div className="rs-panel rs-panel--flush">
+              <div className="rs-tablewrap">
+                <table className="rs-table rs-table--readable">
+                  <caption className="rs-sr">Completed trips available for export</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Service day</th>
+                      <th scope="col">Start (Manila)</th>
+                      <th scope="col">Direction</th>
+                      <th scope="col">Vehicle</th>
+                      <th scope="col" className="rs-num">Readings</th>
+                      <th scope="col">Trip ID</th>
+                      <th scope="col"><span className="rs-sr">Download</span></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {completed.map((t) => (
+                      <tr key={t.trip_id}>
+                        <td data-label="Service day">{fmtDay(t.service_day)}</td>
+                        <td data-label="Start (Manila)">{manilaTime(t.start_time)}</td>
+                        <td data-label="Direction">{DIRECTION_LABEL[t.direction] ?? t.direction}</td>
+                        <td data-label="Vehicle">{t.vehicle || "—"}</td>
+                        <td data-label="Readings" className="rs-num">{t.readings.toLocaleString()}</td>
+                        <td data-label="Trip ID" className="rs-muted" style={{ fontFamily: "var(--mono)", fontSize: 12 }}>{t.trip_id}</td>
+                        <td>
+                          <button type="button" className="rs-btn" onClick={() => download(t)}
+                            disabled={busy === t.trip_id || !t.readings}
+                            aria-label={`Download readings for trip ${t.trip_id}`}>
+                            {busy === t.trip_id ? "Exporting…" : "CSV"}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
-            <div>
-              <b>Analytical exports.</b> Cluster, demand, load factor and evaluation
-              tables are produced by the Analytics Engine rather than this page.
-            </div>
-          </dl>
+          )}
+          <p className="rs-scope-rule" style={{ marginTop: 10 }}>
+            Trip-reading files keep the stored values: <code>timestamp</code> is server time in UTC (add 8 hours for
+            Manila time), <code>occupancy_count</code> is passengers aboard at that reading, and{" "}
+            <code>gps_quality_flag</code> is GOOD (≤20 m), ACCEPTABLE (≤50 m) or POOR.
+          </p>
         </>
       )}
     </div>

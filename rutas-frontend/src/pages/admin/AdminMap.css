@@ -558,3 +558,18 @@
   border: 1px solid rgba(255,255,255,0.14);
 }
 .admin-map-layer.is-on { background: rgba(66,165,245,0.16); color: #e5f2ff; border-color: rgba(66,165,245,0.45); }
+
+/* Inspector layout: heading and filters on top, findings below the map. */
+.admin-map-head { padding: 20px 32px 4px; }
+.admin-map-head h1 { margin: 0; font-size: 26px; font-weight: 650; color: var(--rs-text, #fff); }
+.admin-map-head .admin-map-subtitle { margin: 6px 0 14px; max-width: 80ch; font-size: 13.5px; color: var(--rs-text-3, rgba(255,255,255,0.62)); }
+.admin-map-content { padding: 0 32px 32px; }
+.admin-map-list-title { margin: 0 0 8px; font-size: 13px; font-weight: 640; color: var(--rs-text-2, rgba(255,255,255,0.78)); }
+@media (max-width: 760px) {
+  .admin-map-head { padding: 16px 14px 4px; }
+  .admin-map-content { padding: 0 14px 24px; }
+}
+.admin-map-list-title { text-transform: none; letter-spacing: 0; }
+.admin-map-row-peak { white-space: normal; }
+.admin-map-head { padding: 0 0 4px; }
+.admin-map-content { padding-left: 0; padding-right: 0; }

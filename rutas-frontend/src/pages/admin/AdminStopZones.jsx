@@ -1,125 +1,198 @@
-import { useState } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { Link } from "react-router-dom";
+import { MapContainer, TileLayer, CircleMarker, Polyline, Tooltip, useMap } from "react-leaflet";
+import L from "leaflet";
+import "leaflet/dist/leaflet.css";
 import StopZonePublishPreview from "../../components/StopZonePublishPreview";
-import { dirLabel, phtDateStr, phtTimeStr, DEMAND_COLOR, PERIOD_COLOR, hotspotLabel, HOTSPOT_LABEL_TONE } from "../../utils/adminFormatters";
-import { markerKind } from "../../utils/mapPresentation";
+import { getPublishedStops } from "../../services/api";
+import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../../config/basemap";
+import { useRouteLine } from "../../components/map/useRouteLine";
+import { hotspotLabel, phtDateStr } from "../../utils/adminFormatters";
+import { markerPosition } from "../../utils/mapPresentation";
 import {
-  AdminPageHeader, SectionHeader, MetricCard,
-  DataStatusBadge, DataProvenanceNotice,
-  EmptyState, ErrorState, SkeletonMetrics,
-  DemandTierLegend, DataQualitySummary,
-  useCorridorAnalytics, DEF, clusterActivityLabel,
+  DIRECTION_LABEL, fmtPct, plural, windowLabel, describeScope, scopedPath,
+  stopAreaFindings, MIN_TRIPS_FOR_FINDING,
+} from "../../utils/serviceScope";
+import {
+  AdminPageHeader, SectionHeader, EmptyState, ErrorState, SkeletonMetrics, capacityStatus,
+  ScopeBar, useServiceScope, useStopAreas, HowCalculated, LoadValue,
 } from "../../components/admin";
 import "../AdminDashboard.css";
 
 /**
- * Stop Zones.
+ * Stop Zones: "Where are repeatable stop areas?"
  *
- * Previously this page listed trips and their GOOD-only signal quality, and
- * described the system as one that "recommends stop zones for transport
- * planners". It never showed the detected clusters themselves, which is the
- * evidence a stop zone is published from.
+ * A stop area is a group of nearby recorded stop locations (a DBSCAN cluster
+ * of slow or stationary GPS readings) for ALL eligible trips of the selected
+ * service day(s), one direction at a time. It is not a confirmed official
+ * stop and not proof of passenger demand.
  *
- * It now shows the DBSCAN clusters returned by /analytics/merged/run-all,
- * with the point count, mean and peak occupancy, load factor, demand tier
- * and busiest period behind each one, plus the velocity post-classification
- * (TRUE_STOP, CREEPING_QUEUE, MOVING) that separates genuine stops from
- * congestion.
+ * Shown per area: name (verified stop, "Near <stop>", road, or the stable
+ * centroid label — all from hotspotLabel, the same as Demand Hotspots),
+ * distinct supporting trips, distinct visits, GPS readings (kept apart:
+ * a parked vehicle logs a reading every few seconds), the window most trips
+ * stopped in, and mean occupancy. Verified-stop areas are listed apart from
+ * inferred ones.
  *
- * Wording is descriptive. The study does not optimise routes or prescribe
- * stop changes (delimitations 2 and 11), so clusters are reported by
- * recorded activity and the reader decides what to do about them.
+ * Research diagnostics (silhouette, Davies–Bouldin, DBSCAN parameters,
+ * precision/recall against ground truth) are no longer part of the
+ * inspector view. The evaluation they came from was a single-trip run and
+ * is not generalised here.
  *
- * Publishing still runs through StopZonePublishPreview, unchanged. An
- * unreachable duplicate handlePublish() that no control called has been
- * removed; it was dead code and two of the file's ESLint errors.
- *
- * Every zone is named by hotspotLabel(), the formatter Demand Hotspots uses on
- * the same merged run, so a zone and its hotspot always carry the same name
- * (verified stop, "Near <stop>", "Along <road>" or the stable centroid label).
- * The page is per direction: merging both sides of the corridor into one
- * clustering run would mix two directions' demand into one set of zones.
+ * Publishing to the public passenger map is unchanged
+ * (StopZonePublishPreview). It runs its own detection over all completed
+ * trips per direction with stricter settings, and the page says so, so the
+ * published list is never mistaken for this day's stop areas.
  */
 
-const DIRECTIONS = [
-  { value: "MALANDAY-RECTO", label: "Malanday → Recto" },
-  { value: "RECTO-MALANDAY", label: "Recto → Malanday" },
-];
+const ROUTE_ID = "MR-001";
 
-/** Type chip colours: verified-stop names read strongest, fallbacks muted. */
-const TYPE_TONE = {
-  verified: { color: "var(--rs-text)",   border: "var(--rs-border-strong, rgba(255,255,255,0.35))", dashed: false },
-  near:     { color: "var(--rs-text-2)", border: "var(--rs-border, rgba(255,255,255,0.22))",        dashed: false },
-  road:     { color: "var(--rs-text-2)", border: "var(--rs-border, rgba(255,255,255,0.22))",        dashed: true },
-  generic:  { color: "var(--rs-text-3)", border: "var(--rs-border, rgba(255,255,255,0.18))",        dashed: true },
-};
+/** Fit the map to the stop areas; fly to one when it is picked from a table. */
+function FitView({ points, focus }) {
+  const map = useMap();
+  useEffect(() => {
+    if (focus) { map.flyTo(focus, 16, { duration: 0.8 }); return; }
+    if (points.length >= 2) map.fitBounds(L.latLngBounds(points), { padding: [32, 32] });
+  }, [map, points, focus]);
+  return null;
+}
+
+function PublishedZones({ direction, token }) {
+  const [state, setState] = useState({ key: null, data: null, error: null });
+  const key = `${direction}|${token}`;
+  useEffect(() => {
+    let cancelled = false;
+    getPublishedStops(ROUTE_ID, direction)
+      .then((r) => { if (!cancelled) setState({ key, data: r.data, error: null }); })
+      .catch(() => { if (!cancelled) setState({ key, data: null, error: "Published stop zones could not be loaded." }); });
+    return () => { cancelled = true; };
+  }, [direction, key]);
+  if (state.key !== key) return <p className="rs-muted">Loading published stop zones…</p>;
+  if (state.error) return <p className="rs-muted">{state.error}</p>;
+  const d = state.data;
+  if (!d?.published) return <p className="rs-muted">No stop zones are published for {DIRECTION_LABEL[direction]} yet.</p>;
+  return (
+    <>
+      <p className="rs-scope-rule">
+        {plural(d.stop_zones.length, "zone")} on the passenger map for {DIRECTION_LABEL[direction]}, published{" "}
+        {phtDateStr(d.published_at)} from {plural(d.trips_analyzed, "trip")} (all completed trips at the time).
+      </p>
+      <div className="rs-tablewrap">
+        <table className="rs-table rs-table--readable">
+          <caption className="rs-sr">Published stop zones</caption>
+          <thead><tr><th scope="col">#</th><th scope="col">Zone</th><th scope="col">Mean load (% of seats)</th></tr></thead>
+          <tbody>
+            {d.stop_zones.map((z) => (
+              <tr key={z.cluster_id}>
+                <td data-label="#" className="rs-rank">{z.rank}</td>
+                <td data-label="Zone">{z.name}</td>
+                <td data-label="Mean load"><LoadValue pct={z.load_factor_pct} /></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </>
+  );
+}
+
+function AreaTable({ rows, dirTrips, onPick, caption }) {
+  return (
+    <div className="rs-tablewrap">
+      <table className="rs-table rs-table--readable">
+        <caption className="rs-sr">{caption}</caption>
+        <thead>
+          <tr>
+            <th scope="col">#</th>
+            <th scope="col">Stop area</th>
+            <th scope="col" className="rs-num">Trips that stopped</th>
+            <th scope="col" className="rs-num">Vehicles</th>
+            <th scope="col" className="rs-num">Stop visits</th>
+            <th scope="col" className="rs-num">GPS readings</th>
+            <th scope="col">Most common window</th>
+            <th scope="col">Mean load (% of seats)</th>
+            <th scope="col">Location</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((f, i) => (
+            <tr key={f.cluster.cluster_id}>
+              <td data-label="#" className="rs-rank">{i + 1}</td>
+              <td data-label="Stop area">
+                <button type="button" className="rs-finding-name" onClick={() => onPick(f)}
+                  aria-label={`Show ${f.label.text} on the map`}>{f.label.text}</button>
+                {f.caveats.length > 0 && <div className="rs-thin" style={{ whiteSpace: "normal" }}>{f.caveats[0]}</div>}
+              </td>
+              <td data-label="Trips that stopped" className="rs-num">
+                {f.trips ?? "—"}<span className="rs-muted"> of {dirTrips}</span>
+              </td>
+              <td data-label="Vehicles" className="rs-num">{f.vehicles ?? "—"}</td>
+              <td data-label="Stop visits" className="rs-num">{f.visits ?? "—"}</td>
+              <td data-label="GPS readings" className="rs-num rs-muted">{f.readings.toLocaleString()}</td>
+              <td data-label="Most common window">{f.topWindow ? `${windowLabel(f.topWindow.name)} · ${f.topWindow.trips} trips` : "—"}</td>
+              <td data-label="Mean load"><LoadValue pct={f.meanLoad} /></td>
+              <td data-label="Location">
+                <details>
+                  <summary className="rs-muted">Coordinates</summary>
+                  <span style={{ fontFamily: "var(--mono)", fontSize: 12 }}>
+                    {Number(f.cluster.centroid_lat).toFixed(5)}, {Number(f.cluster.centroid_lon).toFixed(5)}
+                  </span>
+                </details>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
 
 export default function AdminStopZones() {
-  const [direction, setDirection] = useState("MALANDAY-RECTO");
+  const { scope, setScope, availableDays, summary, error, loading, noDays, reload } =
+    useServiceScope({ allowAll: false, defaultDirection: "MALANDAY-RECTO" });
+  const direction = scope.direction;
   const [showPreview, setShowPreview] = useState(false);
   const [published, setPublished] = useState(null);
+  const [pubToken, setPubToken] = useState(0);
+  const [focus, setFocus] = useState(null);
 
-  const a = useCorridorAnalytics({ direction, range: "ALL" });
+  const a = useStopAreas(summary, direction);
+  const dirTrips = summary?.by_direction?.[direction]?.trips ?? 0;
+  const routeLine = useRouteLine(direction);
 
-  const trueStops = a.rankedClusters.filter((c) => c.cluster_type === "TRUE_STOP").length;
-  const queues = a.rankedClusters.filter((c) => c.cluster_type === "CREEPING_QUEUE").length;
+  const findings = useMemo(() => stopAreaFindings(a.clusters, {
+    directionTrips: dirTrips,
+    labelOf: (c) => hotspotLabel(c.canonical_stop_match, c),
+  }), [a.clusters, dirTrips]);
+  const verified = findings.filter((f) => f.verified);
+  const inferred = findings.filter((f) => !f.verified);
+  const queues = a.clusters.filter((c) => c.cluster_type === "CREEPING_QUEUE").length;
+  const points = useMemo(() => findings.map((f) => markerPosition(f.cluster, "centroid_lat", "centroid_lon")), [findings]);
+  const focusPos = useMemo(() => (focus ? markerPosition(focus.cluster, "centroid_lat", "centroid_lon") : null), [focus]);
 
   return (
     <div>
       <AdminPageHeader
         title="Stop Zones"
         subtitle={
-          "Boarding and alighting clusters detected from recorded GPS data, with the " +
-          "evidence behind each one. Publishing makes the selected zones visible on the " +
-          "public passenger map."
-        }
-        badges={
-          <>
-            <DataStatusBadge tone="info" label="Route MR-001" />
-            {a.dbscan && (
-              <DataStatusBadge
-                tone="default"
-                label={`eps ${a.dbscan.eps_m} m · minPts ${a.dbscan.min_samples}`}
-                title="DBSCAN parameters used for this detection run." />
-            )}
-          </>
+          "Where vehicles repeatedly stopped, for all eligible trips on the selected day. " +
+          "A stop area is a group of nearby recorded stops — not a confirmed official stop and " +
+          "not proof of passenger demand."
         }
         actions={
           <>
-            <Link className="rs-btn" to="/admin/map">Demand Hotspots</Link>
-            <button
-              type="button"
-              className="rs-btn rs-btn--primary"
-              onClick={() => setShowPreview(true)}
-              disabled={a.tripsLoading || a.completed.length === 0}
-            >
-              Review and publish
+            <Link className="rs-btn" to={scopedPath("/admin/map", scope)}>Demand Hotspots</Link>
+            <button type="button" className="rs-btn rs-btn--primary" onClick={() => setShowPreview(true)}>
+              Review and publish to passenger map
             </button>
           </>
         }
       />
 
-      <div className="rs-controls">
-        <div className="rs-field">
-          <label className="rs-field-label" htmlFor="sz-dir">Direction</label>
-          <select id="sz-dir" className="rs-select" value={direction}
-            onChange={(e) => setDirection(e.target.value)}>
-            {DIRECTIONS.map((d) => <option key={d.value} value={d.value}>{d.label}</option>)}
-          </select>
-        </div>
-        <div className="rs-field">
-          <span className="rs-field-label">Selection</span>
-          <span style={{ fontSize: 12.5, color: "var(--rs-text-2)", paddingBottom: 7 }}>
-            {a.tripsLoading
-              ? "Loading trips…"
-              : `${a.sentTrips.length} completed trip${a.sentTrips.length === 1 ? "" : "s"}`}
-          </span>
-        </div>
-        <button type="button" className="rs-btn" onClick={a.reload}
-          disabled={a.loading || a.tripsLoading} style={{ marginLeft: "auto" }}>
-          {a.loading ? "Refreshing…" : "Refresh"}
-        </button>
-      </div>
+      <ScopeBar
+        scope={scope} setScope={setScope} availableDays={availableDays} summary={summary}
+        allowAll={false} onRefresh={() => { reload(); setPubToken((n) => n + 1); }} refreshing={loading}
+      />
 
       {published && (
         <div className="rs-provenance" role="status"
@@ -128,234 +201,116 @@ export default function AdminStopZones() {
         </div>
       )}
 
-      {a.data && (
-        <DataProvenanceNotice
-          trips={a.sourceTripCount ?? a.sentTrips.length}
-          logs={a.totalLogs}
-          days={a.collectionDays}
-        />
-      )}
-
-      {a.tripsErr && <ErrorState title="Trip list unavailable" body={a.tripsErr} onRetry={a.reload} />}
-      {a.error && <ErrorState title="Cluster detection unavailable" body={a.error} onRetry={a.reload} />}
-
-      {!a.tripsErr && !a.tripsLoading && a.completed.length === 0 && (
+      {error && <ErrorState title="Summary unavailable" body={error} onRetry={reload} />}
+      {noDays && <EmptyState title="No completed trips recorded yet" body="Stop areas appear after conductors complete trip recordings." />}
+      {loading && !error && !noDays && <SkeletonMetrics count={3} />}
+      {summary && dirTrips === 0 && (
         <EmptyState
-          title="No completed trips yet"
-          body="Stop detection runs over completed trips. Once a recording finishes, detected clusters appear here."
-          action={<Link className="rs-btn" to="/admin/trips">Open Trips</Link>}
+          title={`No recorded trips · ${DIRECTION_LABEL[direction]}`}
+          body="No eligible completed trips in this direction for these days, so there are no stop areas to show."
         />
       )}
 
-      {a.loading && !a.data && <SkeletonMetrics count={4} />}
-
-      {a.data && (
+      {summary && dirTrips > 0 && (
         <>
-          <div className="rs-metrics">
-            <MetricCard
-              label="Clusters detected"
-              value={a.rankedClusters.length.toLocaleString()}
-              sub={`From ${(a.dbscan?.dbscan_input ?? 0).toLocaleString()} clustered records`}
-              accent="var(--rs-fill-info)"
-              definition={DEF.clusterActivity}
-            />
-            <MetricCard
-              label="Classified true stop"
-              value={trueStops.toLocaleString()}
-              sub={queues > 0 ? `${queues} classified as creeping queue` : "By intra-cluster velocity"}
-              accent="var(--rs-fill-normal)"
-              definition={
-                "After clustering, each cluster is post-classified by the velocity of its " +
-                "readings as TRUE_STOP, CREEPING_QUEUE or MOVING. This separates genuine " +
-                "passenger stops from vehicles held in traffic."
-              }
-            />
-            <MetricCard
-              label="Records clustered"
-              value={(a.dbscan?.dbscan_input ?? 0).toLocaleString()}
-              sub={`${(a.dbscan?.moving_excluded ?? 0).toLocaleString()} gated out as moving`}
-              definition={
-                "GPS log records that reached the clustering stage. Poor-accuracy records " +
-                "are excluded from spatial input, and readings taken while the vehicle was " +
-                "moving are gated out before clustering."
-              }
-            />
-            <MetricCard
-              label="Met quality threshold"
-              value={a.thresholdPct == null ? null : `${a.thresholdPct.toFixed(2)}%`}
-              sub="Good plus Acceptable accuracy"
-              accent="var(--rs-fill-normal)"
-              definition={DEF.qualityThreshold}
-              unavailableNote="The analytics response carried no quality summary."
-            />
-          </div>
+          {a.error && <ErrorState title="Stop areas unavailable" body={a.error} onRetry={reload} />}
+          {a.loading && <SkeletonMetrics count={3} />}
 
-          <SectionHeader
-            title="Detected clusters"
-            note={
-              a.rankedClusters.length
-                ? "Ranked by recorded activity in this dataset. Rank is not a service recommendation."
-                : undefined
-            }
-          />
-
-          {a.rankedClusters.length === 0 ? (
-            <EmptyState
-              title="No clusters met the detection threshold"
-              body={
-                "DBSCAN found no cluster with at least minPts records in this selection. " +
-                "This happens when too few records remain after Poor-accuracy records and " +
-                "moving readings are excluded from spatial input. Data requires further inspection."
-              }
-            />
-          ) : (
-            <div className="rs-panel rs-panel--flush">
-              <div className="rs-tablewrap">
-                <table className="rs-table">
-                  <thead>
-                    <tr>
-                      <th scope="col" className="rs-rank">#</th>
-                      <th scope="col">Zone</th>
-                      <th scope="col" className="rs-num">Records</th>
-                      <th scope="col" className="rs-num">Mean occ.</th>
-                      <th scope="col" className="rs-num">Peak occ.</th>
-                      <th scope="col" className="rs-num">Load factor</th>
-                      <th scope="col">Tier</th>
-                      <th scope="col">Busiest period</th>
-                      <th scope="col">Classification</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {a.rankedClusters.map((c, i) => (
-                      <tr key={c.cluster_id}>
-                        <td className="rs-rank">{i + 1}</td>
-                        <td style={{ minWidth: 220 }}>
-                          {(() => {
-                            const hl = hotspotLabel(c.canonical_stop_match, c);
-                            const { kind, type } = markerKind(hl);
-                            const tone = TYPE_TONE[kind];
-                            return (
-                              <>
-                                <span title={hl.detail} style={{
-                                  display: "block", fontSize: 13.5, fontWeight: 700,
-                                  color: HOTSPOT_LABEL_TONE[hl.tone] || "var(--rs-text)",
-                                }}>{hl.text}</span>
-                                <span style={{ display: "inline-flex", gap: 6, alignItems: "center", marginTop: 3, flexWrap: "wrap" }}>
-                                  <span style={{
-                                    fontSize: 10, fontWeight: 600, padding: "1px 7px", borderRadius: 999,
-                                    color: tone.color, border: `1px ${tone.dashed ? "dashed" : "solid"} ${tone.border}`,
-                                  }}>{type}</span>
-                                  <span style={{ fontSize: 10.5, color: "var(--rs-text-3)" }}>
-                                    {dirLabel(direction)} · C-{c.cluster_id} · {c.centroid_lat.toFixed(5)}, {c.centroid_lon.toFixed(5)}
-                                  </span>
-                                </span>
-                              </>
-                            );
-                          })()}
-                        </td>
-                        <td className="rs-num">{c.point_count.toLocaleString()}</td>
-                        <td className="rs-num">{c.avg_occupancy.toFixed(1)}</td>
-                        <td className="rs-num">{c.max_occupancy}</td>
-                        <td className="rs-num"
-                          style={c.load_factor_pct > 100 ? { color: "var(--rs-on-critical)" } : undefined}>
-                          {c.load_factor_pct.toFixed(1)}%
-                        </td>
-                        <td>
-                          <span className="rs-pill" style={{
-                            background: `${DEMAND_COLOR[c.demand_tier] || "#8e9ab0"}26`,
-                            color: DEMAND_COLOR[c.demand_tier] || "#8e9ab0",
-                          }}>{c.demand_tier}</span>
-                        </td>
-                        <td style={{ color: PERIOD_COLOR[c.peak_period] || "var(--rs-text-2)" }}>
-                          {c.peak_period}
-                        </td>
-                        <td>
-                          <span style={{ fontSize: 11, color: "var(--rs-text-2)" }}>
-                            {c.cluster_type === "TRUE_STOP" ? "True stop"
-                              : c.cluster_type === "CREEPING_QUEUE" ? "Creeping queue"
-                                : "Moving"}
-                          </span>
-                          <br />
-                          <span style={{ fontSize: 10.5, color: "var(--rs-text-3)" }}>
-                            {clusterActivityLabel(c.demand_tier)}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <div style={{ padding: "12px 16px", borderTop: "1px solid var(--rs-border)" }}>
-                <div style={{ fontSize: 11.5, lineHeight: 1.6, color: "var(--rs-text-3)" }}>
-                  <b style={{ color: "var(--rs-text-2)" }}>Next steps for review.</b>{" "}
-                  Compare these centroids against ground-truth stops on the Evaluation
-                  page, and review the supporting trips for any cluster whose coverage
-                  across collection days looks thin.
+          {a.data && (
+            <>
+              <div className="rs-kpis">
+                <div className="rs-kpi">
+                  <div className="rs-kpi-label">Stop areas found</div>
+                  <div className="rs-kpi-value">{findings.length}</div>
+                  <div className="rs-kpi-sub">{verified.length} at a verified stop · {inferred.length} inferred{queues ? ` · ${queues} slow-moving queues` : ""}</div>
+                </div>
+                <div className="rs-kpi">
+                  <div className="rs-kpi-label">Seen on {MIN_TRIPS_FOR_FINDING}+ trips</div>
+                  <div className="rs-kpi-value">{findings.filter((f) => f.strong).length}</div>
+                  <div className="rs-kpi-sub">Repeatable enough to look into. The rest are leads only.</div>
+                </div>
+                <div className="rs-kpi">
+                  <div className="rs-kpi-label">Trips in this direction</div>
+                  <div className="rs-kpi-value">{dirTrips}</div>
+                  <div className="rs-kpi-sub">The denominator for “trips that stopped”.{a.truncated ? " Stop areas use the most recent 50." : ""}</div>
                 </div>
               </div>
-            </div>
+
+              <div className="rs-panel" style={{ marginTop: 16, padding: 0, overflow: "hidden" }}>
+                <div className="rs-map">
+                  <MapContainer key={direction} center={[14.63, 120.98]} zoom={12} zoomControl>
+                    <FitView points={points} focus={focusPos} />
+                    <TileLayer url={TILE_URL} attribution={TILE_ATTRIBUTION} maxZoom={TILE_MAX_ZOOM} />
+                    {routeLine && <Polyline positions={routeLine} pathOptions={{ color: "#42a5f5", opacity: 0.5, weight: 2.5 }} />}
+                    {findings.map((f) => (
+                      <CircleMarker
+                        key={f.cluster.cluster_id}
+                        center={markerPosition(f.cluster, "centroid_lat", "centroid_lon")}
+                        radius={6 + Math.min(6, Math.round(((f.trips ?? 1) / Math.max(dirTrips, 1)) * 6))}
+                        pathOptions={{
+                          fillColor: capacityStatus(f.meanLoad).fill, fillOpacity: 0.85,
+                          color: "rgba(229,231,235,0.9)", weight: f.verified ? 2 : 1.5,
+                          dashArray: f.verified ? null : "3 3",
+                        }}
+                      >
+                        <Tooltip direction="top">{f.label.text} · {f.trips ?? "—"} of {dirTrips} trips</Tooltip>
+                      </CircleMarker>
+                    ))}
+                  </MapContainer>
+                </div>
+                <p className="rs-scope-rule" style={{ padding: "8px 14px" }}>
+                  Marker size: trips that stopped. Colour: mean occupancy there (green below 90% of seats,
+                  yellow 90–100%, red above 100%). Solid outline: at a verified stop; dashed: inferred location.
+                </p>
+              </div>
+
+              <SectionHeader
+                title="At verified stops"
+                note={`Stop areas named by a verified stop in the registry · ${describeScope(scope)}`}
+              />
+              {verified.length === 0
+                ? <p className="rs-muted">None of this day's stop areas sits at a verified stop.</p>
+                : <div className="rs-panel rs-panel--flush"><AreaTable rows={verified} dirTrips={dirTrips} onPick={(f) => { setFocus(f); window.scrollTo?.({ top: 0, behavior: "smooth" }); }} caption="Stop areas at verified stops" /></div>}
+
+              <SectionHeader
+                title="Inferred stop areas"
+                note="Not at a verified stop. Could be an informal boarding point, a terminal queue or traffic — verify on the route before acting."
+              />
+              {inferred.length === 0
+                ? <p className="rs-muted">No inferred stop areas.</p>
+                : <div className="rs-panel rs-panel--flush"><AreaTable rows={inferred} dirTrips={dirTrips} onPick={(f) => { setFocus(f); window.scrollTo?.({ top: 0, behavior: "smooth" }); }} caption="Inferred stop areas" /></div>}
+
+              <p className="rs-scope-rule" style={{ marginTop: 10 }}>
+                Trips that stopped and stop visits are the evidence; GPS readings are shown only for reference,
+                since a vehicle waiting at one place logs a reading every few seconds. Mean load is occupancy as {" "}
+                % of seats over the readings at that place ({fmtPct(summary.totals.mean_load_factor_pct)} across all readings on this selection).
+              </p>
+            </>
           )}
-
-          <SectionHeader title="Demand tiers in these clusters" />
-          <div className="rs-panel">
-            <DemandTierLegend capacity={a.capacity} />
-          </div>
-
-          <SectionHeader
-            title="Data quality behind detection"
-            note="Three-way GPS accuracy classification"
-          />
-          <div className="rs-panel">
-            <DataQualitySummary quality={a.quality} dbscan={a.dbscan} />
-          </div>
-
-          <SectionHeader
-            title="Supporting trips"
-            note={`${a.sentTrips.length} trip${a.sentTrips.length === 1 ? "" : "s"}. Trip-level records.`}
-          />
-          <div className="rs-panel rs-panel--flush">
-            <div className="rs-tablewrap">
-              <table className="rs-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Trip</th>
-                    <th scope="col">Date (PHT)</th>
-                    <th scope="col">Start</th>
-                    <th scope="col">Direction</th>
-                    <th scope="col">Jeep</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {a.sentTrips.map((t) => (
-                    <tr key={t.trip_id}>
-                      <td style={{ fontSize: 11, color: "var(--rs-text-3)" }}>{t.trip_id}</td>
-                      <td>{phtDateStr(t.start_time)}</td>
-                      <td>{phtTimeStr(t.start_time)}</td>
-                      <td>{dirLabel(t.direction)}</td>
-                      <td>{t.jeep_code || "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          <p style={{
-            margin: "18px 0 8px", fontSize: 11.5, lineHeight: 1.6,
-            color: "var(--rs-text-3)", maxWidth: "85ch",
-          }}>
-            Cluster detection is descriptive. It reports where recorded activity
-            concentrated on this corridor over the selected window. It does not
-            recommend formalising, consolidating or relocating any stop.
-          </p>
         </>
       )}
 
+      <SectionHeader
+        title="Published to the passenger map"
+        note="The public map shows reviewed, published zones. Publishing runs its own detection over ALL completed trips per direction with stricter settings, so it will not match one day's stop areas."
+      />
+      <div className="rs-panel">
+        <PublishedZones direction={direction} token={pubToken} />
+      </div>
+
+      <HowCalculated
+        keys={["stopArea", "serviceDay", "reading", "loadFactor"]}
+        extra={<li>A stop visit is one continuous stay of one trip in a stop area; a gap of more than 3 minutes starts a new visit.</li>}
+      />
+
       {showPreview && (
         <StopZonePublishPreview
-          routeId="MR-001"
+          routeId={ROUTE_ID}
           onClose={() => setShowPreview(false)}
-          onSuccess={() => setPublished("Stop zones published. The public passenger map now reflects the current detection.")}
+          onSuccess={() => {
+            setPublished("Stop zones published. The public passenger map now shows them.");
+            setPubToken((n) => n + 1);
+          }}
         />
       )}
     </div>

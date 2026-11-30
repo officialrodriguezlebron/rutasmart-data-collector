@@ -43,7 +43,8 @@ import { PERIOD_ORDER } from "./definitions";
  */
 
 const CACHE_TTL_MS = 120000;
-const STORE_PREFIX = "rutasmart_corridor_";
+// v2: clusters now carry trip_count / visit_count / vehicle_count.
+const STORE_PREFIX = "rutasmart_corridor_v2_";
 
 /** key -> { at, data } for settled results, within one page load. */
 const resultCache = new Map();

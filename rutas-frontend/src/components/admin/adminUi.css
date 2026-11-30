@@ -81,31 +81,15 @@
    Additive only: AdminDashboard.css still owns .admin-sidebar and
    .admin-nav-item. These rules raise the inactive nav label from
    rgba(255,255,255,0.55), which is about 3.6:1 on the sidebar ground and so
-   below the AA 4.5:1 minimum, and add the collapsible research group. */
+   below the AA 4.5:1 minimum. */
 
 .admin-nav-item { color: rgba(255, 255, 255, 0.74); }
 .admin-nav-item:focus-visible { outline: 2px solid var(--rs-focus); outline-offset: 2px; }
 .admin-nav-section { color: rgba(255, 255, 255, 0.52); }
 
-.rs-navdisclosure {
-  display: flex; align-items: center; justify-content: space-between;
-  width: 100%; margin-top: var(--rs-4); padding: 9px 14px;
-  border: 1px dashed var(--rs-border-strong); border-radius: 10px;
-  background: transparent; color: rgba(255, 255, 255, 0.62);
-  font: inherit; font-size: 11px; font-weight: 700;
-  letter-spacing: 0.1em; text-transform: uppercase; cursor: pointer;
-}
-
-.rs-navdisclosure:hover { color: rgba(255, 255, 255, 0.9); border-color: var(--rs-text-3); }
-.rs-navdisclosure:focus-visible { outline: 2px solid var(--rs-focus); outline-offset: 2px; }
-
-.rs-navsub { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
-.rs-navsub .admin-nav-item { font-size: 12px; padding: 8px 14px; }
-
-@media (max-width: 768px) {
-  .rs-navdisclosure { width: auto; margin-top: 0; padding: 7px 12px; gap: 6px; }
-  .rs-navsub { flex-direction: row; flex-wrap: wrap; width: 100%; }
-}
+/* The active page is marked by an accent bar as well as weight, so it does
+   not depend on a subtle background change alone. */
+.admin-nav-item.active { box-shadow: inset 3px 0 0 var(--rs-fill-info); color: #fff; }
 
 /* Page header
    ------------------------------------------------------------------------ */
@@ -470,3 +454,129 @@
   .rs-bar-row { grid-template-columns: 92px 1fr 62px; gap: var(--rs-2); }
   .rs-map { height: 260px; }
 }
+
+/* Inspector pages (Overview, Demand Hotspots, Trips, Stop Zones)
+   ------------------------------------------------------------------------
+   Readable sentence-case labels instead of tiny all-caps, one scope line
+   under the filters, and text labels beside every colour. */
+
+.rs-field-label, .rs-metric-label, .rs-table th, .rs-quality-k {
+  text-transform: none; letter-spacing: 0.01em; font-size: 12px;
+}
+.rs-table--readable td { font-size: 13px; }
+.rs-muted { color: var(--rs-text-3); }
+.rs-thin { color: var(--rs-on-moderate); font-size: 11.5px; white-space: nowrap; }
+
+.rs-scope { margin-bottom: var(--rs-5); }
+.rs-scope-controls { margin-bottom: var(--rs-2); }
+.rs-scope-refresh { margin-left: auto; }
+.rs-scope-line { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--rs-text-2); }
+.rs-scope-line strong { color: var(--rs-text); font-weight: 640; }
+.rs-scope-rule { margin: 2px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--rs-text-3); max-width: 100ch; }
+input.rs-select { min-width: 150px; color-scheme: dark; }
+
+.rs-load { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.rs-load-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.rs-load-label { font-size: 11.5px; color: var(--rs-text-3); }
+
+.rs-how {
+  margin-top: var(--rs-8); padding: var(--rs-3) var(--rs-4);
+  border: 1px solid var(--rs-border); border-radius: var(--rs-radius);
+  background: var(--rs-surface-2);
+}
+.rs-how summary { cursor: pointer; font-size: 13.5px; font-weight: 620; color: var(--rs-text-2); }
+.rs-how summary:focus-visible { outline: 2px solid var(--rs-focus); outline-offset: 2px; }
+.rs-how ul { margin: var(--rs-3) 0 0; padding-left: 18px; display: grid; gap: 8px; }
+.rs-how li { font-size: 13px; line-height: 1.6; color: var(--rs-text-2); max-width: 95ch; }
+
+.rs-attn { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--rs-3);
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+.rs-attn-item {
+  padding: var(--rs-4); border-radius: var(--rs-radius);
+  background: var(--rs-surface); border: 1px solid var(--rs-border);
+  border-left: 3px solid var(--rs-fill-info);
+}
+.rs-attn-item--attention { border-left-color: var(--rs-fill-critical); }
+.rs-attn-item--watch { border-left-color: var(--rs-fill-moderate); }
+.rs-attn-head { display: flex; flex-direction: column; gap: 4px; }
+.rs-attn-tag { font-size: 11.5px; font-weight: 640; color: var(--rs-text-3); }
+.rs-attn-item--attention .rs-attn-tag { color: var(--rs-on-critical); }
+.rs-attn-item--watch .rs-attn-tag { color: var(--rs-on-moderate); }
+.rs-attn-title { margin: 0; font-size: 15px; font-weight: 640; color: var(--rs-text); }
+.rs-attn-body { margin: 8px 0 0; font-size: 13.5px; line-height: 1.55; color: var(--rs-text-2); }
+.rs-attn-scope { margin: 6px 0 0; font-size: 12px; color: var(--rs-text-3); }
+.rs-attn-action { margin: 8px 0 0; font-size: 13px; line-height: 1.5; color: var(--rs-text-2); }
+.rs-attn-action b { color: var(--rs-text); font-weight: 620; }
+.rs-attn-link { display: inline-block; margin-top: 8px; font-size: 13px; color: var(--rs-on-info); }
+.rs-attn-link:focus-visible { outline: 2px solid var(--rs-focus); outline-offset: 2px; }
+.rs-attn-empty { margin: 0; font-size: 13.5px; color: var(--rs-text-3); }
+
+.rs-findings { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--rs-3); }
+.rs-finding {
+  display: grid; gap: 6px; padding: var(--rs-3) var(--rs-4);
+  background: var(--rs-surface); border: 1px solid var(--rs-border); border-radius: var(--rs-radius);
+}
+.rs-finding-top { display: flex; gap: var(--rs-2); align-items: baseline; flex-wrap: wrap; }
+.rs-finding-rank { font-size: 12px; font-weight: 640; color: var(--rs-text-3); }
+.rs-finding-name { font-size: 14.5px; font-weight: 640; color: var(--rs-text); background: none; border: 0;
+  padding: 0; cursor: pointer; text-align: left; font-family: inherit; }
+.rs-finding-name:focus-visible { outline: 2px solid var(--rs-focus); outline-offset: 2px; }
+.rs-finding-kind { font-size: 11.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--rs-border-strong); color: var(--rs-text-2); }
+.rs-finding-kind--inferred { border-style: dashed; color: var(--rs-text-3); }
+.rs-finding p { margin: 0; font-size: 13px; line-height: 1.55; color: var(--rs-text-2); }
+.rs-finding .rs-finding-facts { color: var(--rs-text-3); font-size: 12.5px; }
+.rs-finding .rs-finding-caveat { color: var(--rs-on-moderate); font-size: 12.5px; }
+
+.rs-kpis { display: grid; gap: var(--rs-3); grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); }
+.rs-kpi { padding: var(--rs-4); background: var(--rs-surface); border: 1px solid var(--rs-border); border-radius: var(--rs-radius); }
+.rs-kpi-label { font-size: 12.5px; color: var(--rs-text-3); }
+.rs-kpi-value { margin-top: 6px; font-size: 24px; font-weight: 660; color: var(--rs-text); font-variant-numeric: tabular-nums; }
+.rs-kpi-sub { margin-top: 4px; font-size: 12.5px; line-height: 1.45; color: var(--rs-text-3); }
+.rs-kpi a { color: var(--rs-on-info); }
+
+@media (max-width: 760px) {
+  .rs-scope-refresh { margin-left: 0; width: 100%; }
+  .rs-attn { grid-template-columns: 1fr; }
+}
+.rs-panel-title { margin: 0 0 var(--rs-2); font-size: 14px; font-weight: 640; color: var(--rs-text); }
+.rs-toplist { margin: 0 0 4px; padding-left: 20px; display: grid; gap: 8px; }
+.rs-toplist li { font-size: 13.5px; line-height: 1.55; color: var(--rs-text-2); }
+.rs-lfchart { margin: 0; }
+.rs-lfchart svg { width: 100%; height: auto; max-width: 720px; display: block; }
+.rs-lfchart-cap { font-size: 12.5px; line-height: 1.5; color: var(--rs-text-3); margin-bottom: 6px; }
+.rs-detail { padding: var(--rs-4); background: var(--rs-surface-2); border-top: 1px solid var(--rs-border); }
+.rs-detail-grid { display: grid; gap: 10px 16px; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: var(--rs-3); }
+.rs-detail-grid dt { font-size: 12px; color: var(--rs-text-3); }
+.rs-detail-grid dd { margin: 2px 0 0; font-size: 13.5px; color: var(--rs-text); overflow-wrap: anywhere; }
+.rs-detail-actions { display: flex; gap: var(--rs-2); flex-wrap: wrap; margin-top: var(--rs-3); }
+.rs-btn--danger { border-color: rgba(255, 69, 58, 0.45); color: var(--rs-on-critical); background: rgba(255, 69, 58, 0.08); }
+.rs-tag { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--rs-border-strong); color: var(--rs-text-2); white-space: nowrap; }
+.rs-tag--ok { border-color: rgba(48, 209, 88, 0.45); color: var(--rs-on-normal); }
+.rs-tag--warn { border-color: rgba(255, 214, 10, 0.45); color: var(--rs-on-moderate); }
+.rs-tag--bad { border-color: rgba(255, 69, 58, 0.45); color: var(--rs-on-critical); }
+.rs-rowbtn { background: none; border: 0; padding: 0; color: var(--rs-on-info); font: inherit; cursor: pointer; text-decoration: underline; }
+.rs-rowbtn:focus-visible { outline: 2px solid var(--rs-focus); outline-offset: 2px; }
+.rs-searchbox { min-width: 200px; }
+
+/* Narrow screens: readable tables become stacked cards (no sideways scroll).
+   Each cell shows its column name from data-label. */
+@media (max-width: 760px) {
+  .rs-table--readable thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .rs-table--readable, .rs-table--readable tbody, .rs-table--readable tr, .rs-table--readable td { display: block; width: 100%; }
+  .rs-table--readable tr { padding: 10px 14px; border-bottom: 1px solid var(--rs-border); }
+  .rs-table--readable tbody tr:last-child { border-bottom: 0; }
+  .rs-table--readable td {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+    padding: 3px 0; border: 0; text-align: right;
+  }
+  .rs-table--readable td.rs-num { text-align: right; }
+  .rs-table--readable td[data-label]::before {
+    content: attr(data-label); flex: none; max-width: 48%;
+    text-align: left; font-size: 12px; color: var(--rs-text-3);
+  }
+  .rs-table--readable td.rs-cell-full { display: block; padding: 0; text-align: left; }
+  .rs-table--readable tbody tr:hover td { background: transparent; }
+}
+.admin-nav-item { text-decoration: none; }
+.rs-kpi .rs-load { flex-wrap: wrap; white-space: normal; }
+a.rs-btn { text-decoration: none; display: inline-block; }
