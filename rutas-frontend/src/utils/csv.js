@@ -1,12 +1,13 @@
 /**
  * CSV built from the same data a page renders, so an export's labels,
  * filters and totals match the screen. RFC 4180 quoting; a leading
- * = + - @ is prefixed with ' so a spreadsheet does not run it as a formula.
+ * = + - @, tab or carriage return is prefixed with ' so a spreadsheet does
+ * not run it as a formula (OWASP CSV injection). Numbers are left alone.
  */
 export function csvCell(v) {
   if (v == null) return "";
   let s = String(v);
-  if (/^[=+\-@]/.test(s) && Number.isNaN(Number(s))) s = `'${s}`;
+  if (/^[=+\-@\t\r]/.test(s) && Number.isNaN(Number(s))) s = `'${s}`;
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 

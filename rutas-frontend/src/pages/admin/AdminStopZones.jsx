@@ -11,7 +11,7 @@ import { hotspotLabel, phtDateStr } from "../../utils/adminFormatters";
 import { markerPosition } from "../../utils/mapPresentation";
 import {
   DIRECTION_LABEL, fmtPct, plural, windowLabel, describeScope, scopedPath,
-  stopAreaFindings, MIN_TRIPS_FOR_FINDING,
+  stopAreaFindings, stopAreaLabel, MIN_TRIPS_FOR_FINDING,
 } from "../../utils/serviceScope";
 import {
   AdminPageHeader, SectionHeader, EmptyState, ErrorState, SkeletonMetrics, capacityStatus,
@@ -164,7 +164,7 @@ export default function AdminStopZones() {
 
   const findings = useMemo(() => stopAreaFindings(a.areas, {
     directionTrips: dirTrips,
-    labelOf: (c) => hotspotLabel(c.canonical_stop_match, c),
+    labelOf: (c) => stopAreaLabel(hotspotLabel(c.canonical_stop_match, c)),
   }), [a.areas, dirTrips]);
   const verified = findings.filter((f) => f.verified);
   const inferred = findings.filter((f) => !f.verified);

@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import {
   parseScope, scopeToParams, resolveScope, legacyRedirect, fmtPct, describeScope,
   attentionItems, stopAreaFindings, stopAreaSentence, summaryCsvRows, eligibleIdsFor,
-  manilaTime, TIME_WINDOWS, scopedPath, defaultRange, addDays, MAX_DAYS, peakWindow,
+  manilaTime, TIME_WINDOWS, scopedPath, defaultRange, addDays, MAX_DAYS, peakWindow, requestErrorText, stopAreaLabel,
 } from "./serviceScope.js";
 import { capacityStatus } from "../components/admin/definitions.js";
 import { toCsv, csvCell } from "./csv.js";
@@ -149,7 +149,7 @@ test("stop areas rank by distinct trips, never by GPS points", () => {
   assert.deepEqual(f.map((x) => x.cluster.cluster_id), [2, 1]);
   assert.equal(f[0].share, 75);
   assert.deepEqual(f[0].topWindow, { name: "Midday", trips: 4 });
-  assert.equal(stopAreaSentence(f[0], 8), "Vehicles stopped near Monumento on 6 of 8 trips; 4 of those stops were in the Midday (09:00–15:59) window.");
+  assert.equal(stopAreaSentence(f[0], 8), "Vehicles stopped near Monumento on 6 of 8 trips; 4 of those trips stopped there in the Midday (09:00–15:59) window.");
   assert.ok(f[1].caveats.some((c) => /only 1 trip/.test(c)));
   assert.ok(f[1].caveats.some((c) => /Inferred location/.test(c)));
   assert.equal(f[1].strong, false);
@@ -294,4 +294,60 @@ test("busiest window prefers windows with 3+ trips over one busy trip", () => {
   const thin = { windows: [win("MALANDAY-RECTO", "Off-Peak", { trips: 1, readings: 50, mean_load_factor_pct: 40 })] };
   assert.equal(peakWindow(thin, "MALANDAY-RECTO").window, "Off-Peak");          // fallback, labelled "few trips"
   assert.equal(peakWindow({ windows: [win("MALANDAY-RECTO", "Midday", {})] }, "MALANDAY-RECTO"), null);
+});
+
+// ── stop-area refusal / failure is never shown as "no stop areas" ────────────
+test("a 413 refusal is described with its counts, never as an empty result", () => {
+  const e = { response: { status: 413, data: { detail: { message: "x", eligible_trips: 212, max_trips: 150 } } } };
+  const t = requestErrorText(e, "stop areas");
+  assert.match(t, /212 eligible trips/);
+  assert.match(t, /at most 150/);
+  assert.match(t, /Nothing was sampled/);
+  assert.doesNotMatch(t, /No (repeated )?stop areas/i);
+  assert.match(requestErrorText({ response: { status: 400, data: { detail: "At most 92 service days per request." } } }), /92/);
+});
+
+test("pages show a stop-area error in place of the list, findings and CSV", () => {
+  const map = code("pages/admin/AdminMap.jsx");
+  // the error branch comes before any empty-state text
+  for (const empty of ["No repeated stop areas were found for these trips."]) {
+    const firstError = map.indexOf("{a.error ? (");
+    assert.ok(firstError > 0 && firstError < map.indexOf(empty), "list: error before empty text");
+  }
+  assert.equal((map.match(/\{a\.error \? \(/g) || []).length, 2);        // list and findings
+  assert.match(map, /disabled=\{!a\.data\}/);                              // no CSV without stop areas
+  assert.match(map, /The time windows below are unaffected/);
+  const zones = code("pages/admin/AdminStopZones.jsx");
+  assert.match(zones, /\{a\.error && <ErrorState title="Stop areas unavailable"/);
+  assert.match(zones, /\{a\.data && \(/);                                  // tables only with data
+  const ov = code("pages/admin/AdminOverview.jsx");
+  assert.match(ov, /!s\.loading && !s\.error && findings\.length === 0/);
+});
+
+test("Refresh bypasses the client copy of stop areas", () => {
+  const hook = code("components/admin/useServiceScope.js");
+  assert.match(hook, /const force = seenToken\.current !== token;/);
+  assert.match(code("services/api.js"), /getStopAreas = \(scope, \{ force = false \} = \{\}\)/);
+});
+
+test("CSV formula guard also covers a leading tab or carriage return", () => {
+  assert.equal(csvCell("\t=1+1"), "'\t=1+1");
+  assert.equal(csvCell("\rcmd"), "\"'\rcmd\"");
+  assert.equal(csvCell("+63 912"), "'+63 912");
+  assert.equal(csvCell("-12.5"), "-12.5");
+});
+
+test("inspector pages never name a stop area a 'demand hotspot' or the heat 'demand'", async () => {
+  const { hotspotLabel } = await import("./adminFormatters.js");
+  const { HEAT_LEGEND, markerKind } = await import("./mapPresentation.js");
+  const generic = stopAreaLabel(hotspotLabel({ band: "UNNAMED", label_source: "GENERIC", display_name: "Demand hotspot at 14.6196, 120.9820" }, {}));
+  assert.equal(generic.text, "Unnamed stop area at 14.6196, 120.9820");
+  assert.equal(stopAreaLabel(hotspotLabel(null, { cluster_id: 3 })).text, "Unnamed stop area 3");
+  const named = hotspotLabel({ band: "NAMED", canonical_name: "Monumento", display_name: "Monumento", distance_m: 12 }, {});
+  assert.equal(stopAreaLabel(named), named);                                       // verified names untouched
+  assert.doesNotMatch(HEAT_LEGEND.title, /demand/i);
+  assert.doesNotMatch(markerKind({ source: "GENERIC" }).type + markerKind({ source: "ROAD" }).type, /demand|hotspot/i);
+  for (const f of ["pages/admin/AdminMap.jsx", "pages/admin/AdminStopZones.jsx", "pages/admin/AdminOverview.jsx"]) {
+    assert.match(code(f), /stopAreaLabel\(hotspotLabel\(c\.canonical_stop_match, c\)\)/, f);
+  }
 });

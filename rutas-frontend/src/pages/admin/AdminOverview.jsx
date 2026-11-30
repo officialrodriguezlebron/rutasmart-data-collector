@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { hotspotLabel } from "../../utils/adminFormatters";
 import {
   DIRECTIONS, DIRECTION_LABEL, fmtPct, plural, windowLabel, scopedPath,
-  attentionItems, peakWindow, stopAreaFindings, stopAreaSentence, isSingleDay,
+  attentionItems, peakWindow, stopAreaFindings, stopAreaLabel, stopAreaSentence, isSingleDay,
 } from "../../utils/serviceScope";
 import {
   AdminPageHeader, SectionHeader, EmptyState, ErrorState, SkeletonMetrics,
@@ -46,7 +46,7 @@ function TopStopAreas({ summary, direction, scope, token }) {
   const findings = useMemo(
     () => stopAreaFindings(s.areas, {
       directionTrips: dirTrips,
-      labelOf: (c) => hotspotLabel(c.canonical_stop_match, c),
+      labelOf: (c) => stopAreaLabel(hotspotLabel(c.canonical_stop_match, c)),
     }).slice(0, 3),
     [s.areas, dirTrips],
   );

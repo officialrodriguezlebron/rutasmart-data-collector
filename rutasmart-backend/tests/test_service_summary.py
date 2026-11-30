@@ -268,10 +268,10 @@ def test_stop_areas_are_deterministic_and_order_independent():
             jitter = (i % 3) * 1e-5
             visits.append(sa.Visit(f"T{i}", lat + jitter, lon - jitter, 10 + k, 130, 13, "Morning Peak", False))
     meta = {f"T{i}": (f"J{i % 4}", 26) for i in range(12)}
-    a = sa.build_areas(visits, meta)
+    a = sa.build_areas(visits, meta, "MALANDAY-RECTO")
     shuffled = visits[:]
     random.Random(7).shuffle(shuffled)
-    assert sa.build_areas(shuffled, meta) == a
+    assert sa.build_areas(shuffled, meta, "MALANDAY-RECTO") == a
     assert [x["trip_count"] for x in a] == [12, 12, 12] and a[0]["vehicle_count"] == 4
     del t0
 
@@ -298,8 +298,96 @@ def test_combined_heat_equals_heat_over_all_trips_at_once():
                     for i in range(10)]
     tracks = {t: (p, rd.match_track(p, "MALANDAY-RECTO")) for t, p in pts.items()}
     together = rd.demand_segments(tracks, "MALANDAY-RECTO")
-    per = sa.combine_segments([rd.demand_segments({t: tracks[t]}, "MALANDAY-RECTO") for t in pts])
+    per = sa.combine_segments([sa.trip_evidence(p, t, 26, "MALANDAY-RECTO").segments for t, p in pts.items()],
+                              "MALANDAY-RECTO")
     assert per == together
+
+
+def _visits_along(direction, chainages, trips, sigma=15.0, seed=1):
+    from app.analytics import route_display as rd
+    route, rnd = rd.ROUTES[direction], random.Random(seed)
+    out = []
+    for i in range(trips):
+        for c in chainages:
+            lat, lon = route.point_at(c + rnd.gauss(0, sigma))
+            out.append(sa.Visit(f"T{i}", lat, lon, 10, 100, 10, "Midday", False))
+    return out
+
+
+@pytest.mark.parametrize("spacing,expected", [(100.0, 4), (70.0, 4), (30.0, 2)])
+def test_grouping_does_not_merge_more_stops_as_trips_are_added(spacing, expected):
+    # Four real stops; 30 m apart is below the documented ~40 m resolution, so pairs merge.
+    stops = [3000.0 + i * spacing for i in range(4)] if spacing >= 70 else [3000.0, 3030.0, 4000.0, 4030.0]
+    counts = {n: len(sa.group_visits(_visits_along("MALANDAY-RECTO", stops, n), "MALANDAY-RECTO"))
+              for n in (5, 20, 80, 200)}
+    # From 20 trips the answer is fixed; it never DROPS as trips grow (the chaining
+    # defect of distance-linking did: 3 -> 2 -> 1). At 5 trips a 70 m pair can blur.
+    assert counts[20] == counts[80] == counts[200] == expected, counts
+    assert counts[5] <= expected
+
+
+def test_one_busy_stop_is_never_split_however_many_trips():
+    for n in (3, 50, 300):
+        assert len(sa.group_visits(_visits_along("RECTO-MALANDAY", [5000.0], n, sigma=20), "RECTO-MALANDAY")) == 1
+
+
+def test_repeated_visits_by_one_trip_count_as_visits_not_trips():
+    t0 = datetime(2026, 11, 5, 0, 0)
+    lat, lon = STOPS[0]
+    pts = [gp("A", t0 + timedelta(seconds=3 * i), lat, lon) for i in range(12)]
+    pts += [gp("A", t0 + timedelta(minutes=30, seconds=3 * i), lat, lon) for i in range(12)]   # came back
+    ev = sa.trip_evidence(pts, "A", 26, "MALANDAY-RECTO")
+    areas = sa.build_areas(list(ev.visits), {"A": ("J1", 26)}, "MALANDAY-RECTO")
+    assert len(areas) == 1 and areas[0]["trip_count"] == 1 and areas[0]["visit_count"] == 2
+
+
+def test_per_trip_cache_is_invalidated_when_readings_change():
+    sa.clear_cache()
+    with sqlite_db() as (db, _):
+        add_trip(db, "C1", datetime(2026, 11, 5, 0, 0))
+        db.commit()
+        fn = stop_areas_fn()
+        first = fn(request=None, date_from="2026-11-05", date_to="2026-11-05", direction="MALANDAY-RECTO", db=db)
+        assert len(first["areas"]) == 3
+        # replace the trip's readings with a single stop, same trip id
+        db.query(GPSLog).filter(GPSLog.trip_id == "C1").delete()
+        ts = datetime(2026, 11, 5, 0, 0)
+        for i in range(30):
+            db.add(GPSLog(log_id=f"C1-new-{i}", trip_id="C1", device_id="d", latitude=STOPS[0][0],
+                          longitude=STOPS[0][1], accuracy=5.0, occupancy_count=13, over_capacity_flag=False,
+                          gps_quality_flag="GOOD", timestamp=ts + timedelta(seconds=3 * i)))
+        db.commit()
+        second = fn(request=None, date_from="2026-11-05", date_to="2026-11-05", direction="MALANDAY-RECTO", db=db)
+        assert len(second["areas"]) == 1
+
+
+def test_summary_and_stop_areas_count_the_same_eligible_trips():
+    sa.clear_cache()
+    with sqlite_db() as (db, _):
+        add_trip(db, "IN-START", datetime(2026, 11, 4, 16, 0, 0))            # 00:00:00 PHT 11-05: counted
+        add_trip(db, "PREV-DAY", datetime(2026, 11, 4, 15, 59, 59))          # 23:59:59 PHT 11-04: not
+        add_trip(db, "LAST-SEC", datetime(2026, 11, 5, 15, 59, 59))          # 23:59:59 PHT 11-05: counted
+        add_trip(db, "NEXT-DAY", datetime(2026, 11, 5, 16, 0, 0))            # 00:00 PHT 11-06: not
+        add_trip(db, "SHORT", datetime(2026, 11, 5, 2, 0), stops=STOPS[:1])  # 12 readings
+        add_trip(db, "LIVE", datetime(2026, 11, 5, 3, 0), status=TripStatusEnum.ACTIVE)
+        add_trip(db, "GONE", datetime(2026, 11, 5, 4, 0), status=TripStatusEnum.CANCELLED)
+        add_trip(db, "OTHER-DIR", datetime(2026, 11, 5, 5, 0), direction="RECTO-MALANDAY")
+        db.commit()
+        kw = dict(request=None, date_from="2026-11-05", date_to="2026-11-05", db=db)
+        summ = summary_fn()(direction="MALANDAY-RECTO", **kw)
+        areas = stop_areas_fn()(direction="MALANDAY-RECTO", **kw)
+        assert summ["eligible_trip_ids"] == ["LAST-SEC", "IN-START"]
+        assert areas["coverage"]["eligible_trips"] == summ["by_direction"]["MALANDAY-RECTO"]["trips"] == 2
+        assert summ["eligibility"]["excluded"] == {
+            f"Fewer than {ss.MIN_READINGS} readings": 1, "Still recording": 1, "Cancelled": 1}
+        # (Seats are NOT NULL and > 0 in the database, so the missing-seats rule is
+        # defensive; it is covered by test_excluded_trips_get_exactly_one_reason.)
+        assert max(a["trip_count"] for a in areas["areas"]) == 2
+        empty = stop_areas_fn()(request=None, date_from="2026-11-07", date_to="2026-11-07",
+                                direction="MALANDAY-RECTO", db=db)
+        assert empty["areas"] == [] and empty["segments"] == []
+        assert empty["coverage"] == {"eligible_trips": 0, "trips_included": 0, "complete": True,
+                                     "max_trips": sa.MAX_TRIPS}
 
 
 # ── Admin only, through the real app ─────────────────────────────────────────

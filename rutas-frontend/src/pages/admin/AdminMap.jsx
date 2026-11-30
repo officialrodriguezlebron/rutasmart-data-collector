@@ -9,7 +9,7 @@ import { hotspotLabel, HOTSPOT_LABEL_TONE } from "../../utils/adminFormatters";
 import { LEGEND_SWATCH, ROUTE_HEAT_OPTIONS, hotspotOutline, markerKind, markerPosition, segmentHeat } from "../../utils/mapPresentation";
 import {
   DIRECTION_LABEL, fmtPct, plural, windowLabel, isSingleDay, scopedPath,
-  stopAreaFindings, stopAreaSentence, stopAreaFollowUp, describeScope, TIME_WINDOWS,
+  stopAreaFindings, stopAreaLabel, stopAreaSentence, stopAreaFollowUp, describeScope, TIME_WINDOWS,
 } from "../../utils/serviceScope";
 import { downloadCsv } from "../../utils/csv";
 import HeatLayer from "../../components/map/HeatLayer";
@@ -79,7 +79,7 @@ function FlyToController({ target }) {
 }
 
 /** The one label call for a stop area: marker, popup, list and finding. */
-const labelOf = (c) => hotspotLabel(c.canonical_stop_match, c);
+const labelOf = (c) => stopAreaLabel(hotspotLabel(c.canonical_stop_match, c));
 
 export default function AdminMap() {
   const { scope, setScope, availableDays, summary, error, loading: sumLoading, noDays, reload, token } =
@@ -338,7 +338,12 @@ export default function AdminMap() {
               </div>
               <div className="admin-map-zone-list">
                 <h2 className="admin-map-list-title">Stop areas, by trips that stopped</h2>
-                {findings.length === 0 && !mapLoading ? (
+                {a.error ? (
+                  /* A refused or failed request is NOT "no stop areas". */
+                  <p className="admin-map-list-empty" role="alert">Stop areas not computed: {a.error}</p>
+                ) : mapLoading ? (
+                  <p className="admin-map-list-empty">Finding stop areas…</p>
+                ) : findings.length === 0 ? (
                   <p className="admin-map-list-empty">No repeated stop areas were found for these trips.</p>
                 ) : (
                   <div className="admin-map-rows">
@@ -380,10 +385,21 @@ export default function AdminMap() {
             <SectionHeader
               title="Findings"
               note={`Stop areas ranked by distinct trips that stopped there, out of ${dirTrips} eligible trips · ${describeScope(scope)}`}
-              actions={<button type="button" className="rs-btn" onClick={exportCsv}>Download CSV</button>}
+              actions={
+                <button type="button" className="rs-btn" onClick={exportCsv} disabled={!a.data}
+                  title={a.data ? undefined : "Available once stop areas are computed for this selection"}>
+                  Download CSV
+                </button>
+              }
             />
-            {findings.length === 0 ? (
-              <p className="rs-muted">No stop areas to report.</p>
+            {a.error ? (
+              <p className="rs-thin" role="alert" style={{ whiteSpace: "normal" }}>
+                Stop areas were not computed for this selection: {a.error} The time windows below are unaffected.
+              </p>
+            ) : mapLoading ? (
+              <p className="rs-muted">Finding stop areas…</p>
+            ) : findings.length === 0 ? (
+              <p className="rs-muted">No repeated stop areas were found for these trips.</p>
             ) : (
               <ol className="rs-findings">
                 {findings.slice(0, 8).map((f, i) => (

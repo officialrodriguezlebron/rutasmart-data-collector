@@ -216,9 +216,9 @@ export const getServiceSummary = (scope = {}, { force = false } = {}) => {
  * scope. Heavy and rate limited server-side, where it is also cached on the
  * trips' data, so the client keeps it for a minute.
  */
-export const getStopAreas = (scope) => {
+export const getStopAreas = (scope, { force = false } = {}) => {
   const qs = scopeQuery(scope);
-  return cached(`stopareas:${qs}`, () => API.get(`/analytics/stop-areas?${qs}`), { ttlMs: 60000 });
+  return cached(`stopareas:${qs}`, () => API.get(`/analytics/stop-areas?${qs}`), { ttlMs: 60000, force });
 };
 /** Route-constrained display paths + trip-aware demand segments (one direction). */
 export const getRouteDisplay = (tripIds, config = {}) =>

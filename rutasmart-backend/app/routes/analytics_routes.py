@@ -292,9 +292,9 @@ def get_stop_areas(
     err = ss.validate_range(date_from, date_to)
     if err:
         raise HTTPException(status_code=400, detail=err)
-    trips, counts = ss.eligible_trips(db, date_from, date_to, direction)
+    trips, versions = ss.eligible_trips(db, date_from, date_to, direction)
     try:
-        res = sa.compute(trips, counts, direction, lambda ids: _fetch_points_bulk(ids, db))
+        res = sa.compute(trips, versions, direction, lambda ids: _fetch_points_bulk(ids, db))
     except sa.ScopeTooLarge as e:
         raise HTTPException(status_code=413, detail={
             "message": (f"{e.eligible} eligible trips in this selection; stop areas are computed for at "
@@ -312,7 +312,8 @@ def get_stop_areas(
         "coverage": {"eligible_trips": len(trips), "trips_included": res["trips_included"],
                      "complete": res["trips_included"] == len(trips), "max_trips": sa.MAX_TRIPS},
         "method": sa.METHOD_TEXT,
-        "parameters": {"eps_m": sa.EPS_M, "min_samples": sa.MIN_SAMPLES, "group_eps_m": sa.GROUP_EPS_M},
+        "parameters": {"eps_m": sa.EPS_M, "min_samples": sa.MIN_SAMPLES, "min_separation_m": sa.MIN_SEP_M,
+                       "smoothing_m": sa.SMOOTH_M, "off_route_m": sa.OFF_ROUTE_M},
         "areas": areas,
         "segment_m": _rd.SEGMENT_M,
         "segments": res["segments"],

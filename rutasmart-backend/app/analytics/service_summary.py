@@ -411,16 +411,18 @@ def scope_groups(db, date_from: str, date_to: str, direction: str) -> Dict[str, 
 
 
 def eligible_trips(db, date_from: str, date_to: str, direction: str):
-    """(eligible Trip rows newest first, readings per trip) under the shared rule."""
+    """(eligible Trip rows newest first, {trip_id: (readings, newest log id)})
+    under the shared rule. The version tuple lets callers cache per trip."""
     from sqlalchemy import func
     from app.models.gps_log import GPSLog
     trips = scope_trips(db, date_from, date_to, direction)
     if not trips:
         return [], {}
-    counts = dict(db.query(GPSLog.trip_id, func.count(GPSLog.id))
-                  .filter(GPSLog.trip_id.in_([t.trip_id for t in trips]))
-                  .group_by(GPSLog.trip_id).all())
+    stats = {tid: (int(n), int(mx or 0)) for tid, n, mx in
+             db.query(GPSLog.trip_id, func.count(GPSLog.id), func.max(GPSLog.id))
+             .filter(GPSLog.trip_id.in_([t.trip_id for t in trips]))
+             .group_by(GPSLog.trip_id).all()}
     keep = [t for t in trips
-            if exclusion_reason(_status(t), t.official_capacity, int(counts.get(t.trip_id, 0))) is None]
+            if exclusion_reason(_status(t), t.official_capacity, stats.get(t.trip_id, (0, 0))[0]) is None]
     keep.sort(key=lambda t: (t.start_time, t.trip_id), reverse=True)
-    return keep, {t.trip_id: int(counts.get(t.trip_id, 0)) for t in keep}
+    return keep, {t.trip_id: stats.get(t.trip_id, (0, 0)) for t in keep}

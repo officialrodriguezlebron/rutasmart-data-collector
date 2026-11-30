@@ -122,7 +122,7 @@ export function markerPosition(obj, latKey, lonKey) {
 }
 
 export const HEAT_LEGEND = {
-  title: "Demand intensity",
+  title: "Recorded occupancy along the route",
   route: "Passengers on board along the route: each trip counted once per 50 m (its mean occupancy there), averaged over trips. Not GPS reading density.",
 }
 
@@ -133,8 +133,8 @@ export function markerKind(hl) {
   switch (hl?.source) {
     case "VERIFIED_STOP":      return { kind: "verified", type: "At verified stop" };
     case "NEAR_VERIFIED_STOP": return { kind: "near",     type: "Near verified stop" };
-    case "ROAD":               return { kind: "road",     type: "Road hotspot" };
-    default:                   return { kind: "generic",  type: "Demand hotspot" };
+    case "ROAD":               return { kind: "road",     type: "Stop area on a named road (no verified stop)" };
+    default:                   return { kind: "generic",  type: "Unnamed stop area (no verified stop)" };
   }
 }
 

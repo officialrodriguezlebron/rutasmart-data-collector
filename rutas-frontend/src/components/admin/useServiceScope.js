@@ -1,22 +1,11 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import { getServiceSummary, getStopAreas } from "../../services/api";
-import { parseScope, scopeToParams, TIMEZONE, defaultRange } from "../../utils/serviceScope";
+import { parseScope, scopeToParams, TIMEZONE, defaultRange, requestErrorText as errorText } from "../../utils/serviceScope";
 
 /** Today's date in Manila, YYYY-MM-DD. */
 function manilaToday() {
   return new Intl.DateTimeFormat("en-CA", { timeZone: TIMEZONE }).format(new Date());
-}
-
-function errorText(e, what) {
-  const s = e?.response?.status;
-  const detail = e?.response?.data?.detail;
-  if (s === 403 || s === 401) return `This account is not authorised to read ${what}.`;
-  if (s === 429) return "Too many requests just now. Wait a minute, then use Refresh.";
-  if (s === 503) return "The server is busy computing other results. Try again shortly.";
-  if (s === 413) return detail?.message ?? "This selection is too large. Choose fewer days.";
-  if (s === 400) return typeof detail === "string" ? detail : "That date selection is not valid.";
-  return `Could not load ${what}. Check the connection, then use Refresh.`;
 }
 
 /**
@@ -116,13 +105,16 @@ export function useStopAreas(scope, direction, token = 0) {
   const ok = Boolean(scope?.dateFrom && scope?.dateTo) && direction !== "ALL";
   const key = ok ? `${scope.dateFrom}|${scope.dateTo}|${direction}|${token}` : "";
   const [res, setRes] = useState({ key: null, data: null, error: null });
+  // A Refresh (token change) must bypass the one-minute client copy; the
+  // server's cache is keyed on the trips' data, so it recomputes only if needed.
+  const seenToken = useRef(token);
 
   useEffect(() => {
     if (!ok) return undefined;
     let cancelled = false;
-    // No client-side force: the API cache is keyed on the trips and their
-    // readings, so a Refresh after new data still gets a fresh result.
-    getStopAreas({ dateFrom: scope.dateFrom, dateTo: scope.dateTo, direction })
+    const force = seenToken.current !== token;
+    seenToken.current = token;
+    getStopAreas({ dateFrom: scope.dateFrom, dateTo: scope.dateTo, direction }, { force })
       .then((r) => { if (!cancelled) setRes({ key, data: r.data, error: null }); })
       .catch((e) => { if (!cancelled) setRes({ key, data: null, error: errorText(e, "stop areas") }); });
     return () => { cancelled = true; };

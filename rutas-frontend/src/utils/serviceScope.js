@@ -134,6 +134,25 @@ export function manilaTime(iso) {
   return d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: TIMEZONE });
 }
 
+/**
+ * What a failed scoped request means, in words. A 413 from /stop-areas is a
+ * refusal with counts (too many eligible trips), never "no stop areas".
+ */
+export function requestErrorText(e, what) {
+  const s = e?.response?.status;
+  const detail = e?.response?.data?.detail;
+  if (s === 403 || s === 401) return `This account is not authorised to read ${what}.`;
+  if (s === 429) return "Too many requests just now. Wait a minute, then use Refresh.";
+  if (s === 503) return "The server is busy computing other results. Try again shortly.";
+  if (s === 413) {
+    return detail?.eligible_trips != null
+      ? `This selection has ${detail.eligible_trips} eligible trips; stop areas are computed for at most ${detail.max_trips} at once. Choose fewer days. Nothing was sampled.`
+      : "This selection is too large for stop areas. Choose fewer days.";
+  }
+  if (s === 400) return typeof detail === "string" ? detail : "That date selection is not valid.";
+  return `Could not load ${what}. Check the connection, then use Refresh.`;
+}
+
 /** Percent, or the honest empty value. Never renders a missing value as 0%. */
 export function fmtPct(v, digits = 0, empty = "No observations") {
   return v == null || Number.isNaN(Number(v)) ? empty : `${Number(v).toFixed(digits)}%`;
@@ -197,6 +216,17 @@ export function peakWindow(summary, direction) {
 }
 
 /**
+ * The inspector's name for a stop area, from hotspotLabel(). The shared
+ * generic label ("Demand hotspot at lat, lon", which the backend also uses
+ * for published passenger-map zones) is shown here as "Unnamed stop area at
+ * lat, lon": a place vehicles stopped is not measured demand.
+ */
+export function stopAreaLabel(hl) {
+  if (hl?.source !== "GENERIC") return hl;
+  return { ...hl, text: String(hl.text).replace(/^Demand hotspot/, "Unnamed stop area") };
+}
+
+/**
  * Operator-facing stop-area findings from GET /analytics/stop-areas.
  *
  * A stop area is where vehicles of distinct trips stopped. Boarding and
@@ -240,7 +270,7 @@ export function stopAreaFindings(areas, { directionTrips, labelOf }) {
 export function stopAreaSentence(f, directionTrips) {
   if (f.trips == null) return `Vehicles repeatedly stopped near ${f.label.text}.`;
   const of = directionTrips ? ` of ${directionTrips}` : "";
-  const when = f.topWindow ? `; ${f.topWindow.trips} of those stops were in the ${windowLabel(f.topWindow.name)} window` : "";
+  const when = f.topWindow ? `; ${f.topWindow.trips} of those trips stopped there in the ${windowLabel(f.topWindow.name)} window` : "";
   return `Vehicles stopped near ${f.label.text} on ${f.trips}${of} trips${when}.`;
 }
 

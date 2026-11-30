@@ -148,7 +148,7 @@ test("markers sit at the centroid's route display position, never on a stop coor
 
 test("marker tooltip, popup, list and findings all use the same label", () => {
   // One label function, fed into the findings every view renders from.
-  assert.match(page, /const labelOf = \(c\) => hotspotLabel\(c\.canonical_stop_match, c\);/);
+  assert.match(page, /const labelOf = \(c\) => stopAreaLabel\(hotspotLabel\(c\.canonical_stop_match, c\)\);/);
   assert.equal((page.match(/hotspotLabel\(/g) || []).length, 1);
   assert.match(page, /stopAreaFindings\(hotspots, \{ directionTrips: dirTrips, labelOf \}\)/);
   // Tooltip repeats the name, the trip support and the colour band as text.
