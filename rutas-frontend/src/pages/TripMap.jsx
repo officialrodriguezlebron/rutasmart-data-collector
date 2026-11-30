@@ -4,10 +4,10 @@
  * Visual hierarchy (what the map must say in two seconds: where the jeep
  * went, where demand concentrated, which places matter):
  *
- *   PRIMARY    the recorded GPS path · demand-intensity heat · named
+ *   PRIMARY    the route-constrained trip path · demand-intensity heat · named
  *              hotspots and verified stops · the selected hotspot
  *   SECONDARY  START / END, direction, trip boundaries (one path per trip)
- *   OFF        corridor reference line, raw GPS readings, corridor bounds —
+ *   OFF        route line (backend display route), raw GPS readings, bounds —
  *              one click away in the toolbar / legend panel
  *
  * Two geometries, never mixed (app/analytics/route_display.py):
@@ -55,6 +55,7 @@ import { createLatestGate, isAbortError } from "../utils/latestRequest";
 import HeatLayer from "../components/map/HeatLayer";
 import MapLegend from "../components/map/MapLegend";
 import { CORRIDOR, RETURN_CORRIDOR } from "../data/corridor";
+import { useRouteLine } from "../components/map/useRouteLine";
 import "./TripMap.css";
 
 // ── Default Leaflet icon URLs ─────────────────────────────────────────────
@@ -164,7 +165,11 @@ export default function TripMap({
   const ids = useMemo(() => (dayMode ? tripIds : tripId ? [tripId] : []), [dayMode, tripIds, tripId]);
   const idsKey = ids.join(",");
   const direction = directionForTrip(dayMode ? undefined : tripId, directionProp);
-  const corridorPath = corridorFor(direction);
+  // The route line: the backend's display route, the same geometry the trip
+  // paths are cut from and the markers sit on (and the Demand Hotspots map
+  // draws). The analytical corridor is only a fallback for fitting the view.
+  const routeLine = useRouteLine(direction);
+  const corridorPath = routeLine || corridorFor(direction);
   // Every log of the trip (quality=all), fetched once per trip. The quality
   // filter is applied in the browser below.
   const [logsByTrip,  setLogsByTrip]  = useState({});
@@ -224,10 +229,11 @@ export default function TripMap({
         });
     const logsPromise = Promise.all(list.map(id =>
       getRawLogs(id, "all", { signal }).then(r => [id, r.data || []])));
-    // Display geometry and demand segments. Optional: on failure the map
-    // falls back to the recorded path and says so.
+    // Display geometry and demand segments. On failure no trip line is drawn
+    // (never the raw GPS joined point to point); GPS detail still shows the
+    // recorded readings.
     const displayPromise = getRouteDisplay(list.join(","), { signal }).catch(e => {
-      if (isCurrent() && !isAbortError(e)) setRouteErr("Route-constrained path unavailable — showing the recorded GPS path.");
+      if (isCurrent() && !isAbortError(e)) setRouteErr("Route-constrained path unavailable — no trip line is drawn. Turn on GPS detail to see the recorded readings.");
       return null;
     });
 
@@ -449,8 +455,8 @@ export default function TripMap({
                 hint: "Detected demand hotspots (DBSCAN centroids)" },
               { key: "stops",   label: "Verified stops", state: showStops, setter: setShowStops,
                 hint: "Canonical stop registry, this direction" },
-              { key: "route",   label: "Corridor",    state: showRoute,   setter: setShowRoute,
-                hint: "Reference corridor line (not the recorded path)" },
+              { key: "route",   label: "Route line",  state: showRoute,   setter: setShowRoute,
+                hint: "The direction's route geometry (same line as the Demand Hotspots map; not the recorded path)" },
               { key: "dots",    label: "GPS detail",  state: showDots,    setter: setShowDots,
                 hint: `Raw GPS readings as recorded (diagnostic; at most ${GPS_DETAIL_LIMIT.toLocaleString()}, evenly sampled)` },
             ].map(({ key, label, state, setter, hint }) => (
@@ -570,18 +576,18 @@ export default function TripMap({
                 />
               )}
 
-              {/* Corridor reference line — off by default, thin and faint so
-                  it never competes with the recorded path. */}
-              {showRoute && (
-                <Polyline positions={corridorPath}
+              {/* Route reference line — off by default, thin and faint so it
+                  never competes with the trip path. Only the backend route. */}
+              {showRoute && routeLine && (
+                <Polyline positions={routeLine}
                   pathOptions={{ color: "#42a5f5", weight: 2, opacity: 0.45, dashArray: "2,6" }} />
               )}
 
               {/* Trip path, in a pane BELOW the heat (paths 380 < heat 390 <
                   markers 400). DISPLAY geometry: the route between the
                   positions the readings project to, one line per run, never
-                  joined across trips or across GPS gaps. Only if the display
-                  geometry is unavailable is the recorded path drawn instead. */}
+                  joined across trips or across GPS gaps. Raw GPS is never
+                  drawn as a line (GPS detail shows the readings as dots). */}
               <Pane name="rs-paths" style={{ zIndex: 380 }}>
               {showTrace && displayPieces.map(({ key, piece }) => piece.length > 1 && (
                 <Polyline
@@ -594,14 +600,6 @@ export default function TripMap({
                     opacity: anySelected ? 0.3 : (dayMode ? 0.55 : 0.8),
                     lineJoin: "round",
                   }}
-                />
-              ))}
-              {showTrace && !displayPieces.length && tracks.map(t => t.points.length > 1 && (
-                <Polyline
-                  key={`raw-${t.tripId}`}
-                  positions={t.points.map(l => [l.lat, l.lon])}
-                  interactive={false}
-                  pathOptions={{ color: PATH_COLOR, weight: 2, opacity: 0.6, dashArray: "4,6" }}
                 />
               ))}
               </Pane>
@@ -761,9 +759,9 @@ export default function TripMap({
               heat={showHeat ? "route" : null}
               range={showHeat ? heat : null}
               items={[
-                showTrace && { key: "path", label: displayPieces.length
-                  ? (dayMode ? "Route-constrained trip paths" : "Route-constrained trip path")
-                  : "Recorded GPS path", swatch: LEGEND_SWATCH.path },
+                showTrace && displayPieces.length > 0 && { key: "path",
+                  label: dayMode ? "Route-constrained trip paths" : "Route-constrained trip path", swatch: LEGEND_SWATCH.path },
+                showRoute && routeLine && { key: "routeline", label: "Route line", swatch: LEGEND_SWATCH.corridor },
                 showDots && { key: "raw", label: "Raw GPS readings (as recorded)", swatch: LEGEND_SWATCH.raw },
                 showCluster && { key: "named", label: "Hotspot named by a verified stop", swatch: LEGEND_SWATCH.named },
                 showCluster && { key: "fallback", label: "Road / unnamed hotspot", swatch: LEGEND_SWATCH.fallback },

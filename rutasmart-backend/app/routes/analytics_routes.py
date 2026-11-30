@@ -222,6 +222,18 @@ def get_canonical_stops(
     return out
 
 
+# ── The one display route (single source of truth for every map line) ────────
+@router.get("/route-geometry")
+@limiter.limit(ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+def get_route_geometry(request: Request) -> dict:
+    """The DISPLAY route polyline per direction: the same geometry the trip
+    paths are cut from and hotspot / stop markers are placed on
+    (route_display.ROUTES, built from app/data/route_display_geometry.json).
+    Every map draws its route line from this, so the Trip Map and the Demand
+    Hotspots map cannot disagree. Static; no database access."""
+    return {"directions": _rd.route_geometry(), "source": _rd.ROUTE_SOURCE}
+
+
 # ── Route-constrained display geometry + trip-aware demand ───────────────────
 @router.get("/route-display")
 @limiter.limit(HEAVY_ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)

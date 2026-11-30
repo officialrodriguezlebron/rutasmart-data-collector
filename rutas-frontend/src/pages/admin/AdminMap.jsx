@@ -5,7 +5,7 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../../config/basemap";
 import { getRouteDisplay, getStopZoneRecommendations } from "../../services/api";
-import { CORRIDOR, RETURN_CORRIDOR } from "../../data/corridor";
+import { useRouteLine } from "../../components/map/useRouteLine";
 import { DEMAND_COLOR, hotspotLabel, HOTSPOT_LABEL_TONE } from "../../utils/adminFormatters";
 import { LEGEND_SWATCH, ROUTE_HEAT_OPTIONS, hotspotOutline, markerKind, markerPosition, segmentHeat } from "../../utils/mapPresentation";
 import HeatLayer from "../../components/map/HeatLayer";
@@ -200,8 +200,9 @@ export default function AdminMap() {
    */
   const zonesLoading = listTab === "zones" && !zonesLoaded;
 
-  // Full map-matched corridor polyline (same geometry backend uses for match_to_corridor())
-  const corridorPath  = direction === "MALANDAY-RECTO" ? CORRIDOR : RETURN_CORRIDOR;
+  // The route line: the backend's display route for this direction — the same
+  // geometry the Trip Map's paths are cut from and the hotspot markers sit on.
+  const corridorPath  = useRouteLine(direction);
   const corridorColor = direction === "MALANDAY-RECTO" ? "#42a5f5" : "#00b4d8";
 
   // Right panel stats, per GPS log record where the figure is a corridor
@@ -356,7 +357,7 @@ export default function AdminMap() {
                   <ZoomWatcher onZoom={setMapZoom} />
                   <FlyToController target={flyTarget} />
 
-                  {showCorridor && (
+                  {showCorridor && corridorPath && (
                     <Polyline positions={corridorPath} pathOptions={{ color: corridorColor, opacity: selectedId != null ? 0.25 : 0.5, weight: 2.5 }} />
                   )}
 

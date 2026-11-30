@@ -725,3 +725,69 @@ The result: 99.4% (Malanday → Recto) and 100% (Recto → Malanday) of samples 
 - **Cut corner:** one Malanday → Recto corner (about 12.97–13.03 km) has no route road within 20 m of the analytical polyline. The display there keeps the polyline's 40 m chord.
 - **Hotspots off the route:** the hotspots above lie 77–151 m from the route. That reflects their recorded positions, so they are drawn as recorded and flagged.
 - **Heat range on the fixture:** about 11–19 passengers, because the occupancy is synthetic. Real counts will show real contrast on the same scale.
+
+## 15. One trusted route line for every map; jogs removed (2026-11-30)
+
+### 15.1 Why the Trip Map and Demand Hotspots lines differed
+
+There were two route geometries on screen:
+- **Demand Hotspots** drew the frontend copy of the analytical corridor (`rutas-frontend/src/data/corridor.js`) as its route line.
+- **Trip Map** drew paths cut from the backend display route (`app/data/route_display_geometry.json`).
+
+Hotspot markers were already placed on the display route, so the markers and the line beneath them came from different sources.
+
+The display route itself also had out-and-back jogs, found in browser QA at street zoom:
+- near LRT R. Papa;
+- at the F. Yuseco / A. H. Lacson junction (a V-notch onto Lacson).
+
+The cause: where `route_roads.json` leaves a gap between two named stretches (Malanday → Recto 10,343–10,763 m and 12,921–13,055 m), the builder let each 5 m sample snap to *any* drivable way. Samples it could not snap stayed on the analytical line, up to 12 m away, so the line stepped between a side street, the carriageway and the analytical line.
+
+A jog detector (a turn over 45° followed within 30 m by a turn back) found 8 jogs on Malanday → Recto and 6 on Recto → Malanday.
+
+### 15.2 Fix
+
+**Geometry source, fixed once** (`scripts/build_route_display_geometry.py`, same OSM snapshot 2026-11-29T10:10:52Z):
+- **In a gap between stretches:** only the roads of the stretches on either side are candidates.
+- **Continuity:** the way used for the previous sample is kept unless another is more than 5 m closer, so the line never flips between parallel ways.
+- **A sample with no candidate:** it takes the interpolated offset of its snapped neighbours, rather than stepping back onto the analytical line.
+- **Jogs** are now reported by the builder and pinned at 0 by a test.
+
+**Single source of truth:**
+- `GET /analytics/route-geometry` serves exactly the vertices that trip paths are cut from and markers are placed on.
+- The Trip Map ("Route line" layer) and Demand Hotspots ("Corridor" layer) both draw it, through `components/map/useRouteLine.js`.
+- Demand Hotspots no longer imports the frontend corridor.
+
+**Trip Map:**
+- It never draws raw GPS as a line. If the route-constrained path is unavailable, it says so and draws no trip line.
+- GPS detail still shows the recorded readings as dots.
+
+**Not changed:** the public Live Route and Stop Zone maps still draw the frontend corridor copy. They are unauthenticated and cannot call the analytics endpoint.
+
+### 15.3 The F. Yuseco → Felix Huertas corner
+
+Section 14.5 called this corner a 40 m cut. It is not one.
+- **The traces:** all 54 Malanday → Recto readings there follow the street, east on F. Yuseco then south on Felix Huertas; none takes the A. H. Lacson diagonal.
+- **OSM:** maps the last ~50 m of F. Yuseco as pedestrian or unmapped, which made the line look 25–40 m "off road" against named drivable ways only.
+- **The display line** follows the traces: it runs straight along F. Yuseco and turns square onto Felix Huertas.
+
+### 15.4 QA (real-coordinate fixture; all 11 trips, every reading)
+
+| | Before | After |
+|---|---|---|
+| Jogs (turn > 45°), Malanday → Recto / Recto → Malanday | 8 / 6 | 0 / 0 |
+| Jogs (turn > 30°) | 19 / 7 | 1 / 0 (a gentle bend) |
+| Display route to the recorded traces of its own direction: median / P95 / max | 2.9 / 8.1 / 13.5 m · 2.4 / 7.9 / 14.7 m | 2.9 / 8.2 / 14.6 m · 2.4 / 8.1 / 14.7 m |
+| Display route within 10 m of a recorded reading | 98.4% / 99.0% | 98.1% / 98.8% |
+| Display route on the OSM centre-line: median / P95 | 0.2 / 0.7 m | 0.2 / 0.8 m |
+
+**Per trip:**
+- **Distance from the trusted route:** every rendered vertex is within 0.07 m of the route line the maps draw (100% within 10 / 25 / 50 m).
+- **No straight shortcuts:** every step along a piece equals the route distance it covers, so 0 steps cut a chord across a bend or intersection.
+- **Rejected readings:** 0.9–3.7% of readings were rejected from display matching (spikes, or more than 50 m off the route).
+- **Pieces:** 1–7 per trip (Malanday → Recto) and 2–11 (Recto → Malanday).
+
+**Browser QA** (local stack, fixture) compared the Trip Map and Demand Hotspots side by side at the same places, with no console errors:
+- LRT R. Papa;
+- F. Yuseco / Felix Huertas;
+- Monumento;
+- Recto, in both directions.

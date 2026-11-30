@@ -198,6 +198,9 @@ export const logGPSBatch = (logs) =>
 /** Route-constrained display paths + trip-aware demand segments (one direction). */
 export const getRouteDisplay = (tripIds, config = {}) =>
   API.get(`/analytics/route-display?trip_ids=${encodeURIComponent(tripIds)}`, config);
+/** The display route per direction: the single route line every admin map
+ *  draws (the geometry trip paths are cut from and markers sit on). */
+export const getRouteGeometry = (config = {}) => API.get("/analytics/route-geometry", config);
 /** Verified canonical stops serving a direction (the matcher's own set). */
 export const getCanonicalStops = (direction, config = {}) =>
   API.get(`/analytics/canonical-stops${direction ? `?direction=${encodeURIComponent(direction)}` : ""}`, config);

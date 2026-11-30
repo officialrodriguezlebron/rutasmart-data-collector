@@ -294,3 +294,96 @@ def test_display_route_stays_close_to_the_analytical_route_and_follows_the_road(
         worst = max(project_chainage(a, b, POLYLINES[d])[0] for a, b in disp.pts)
         assert worst <= 20.5, (d, worst)
         assert abs(disp.length - rd.Route(POLYLINES[d]).length) / disp.length < 0.03
+
+
+# ── one trusted route line for every map ─────────────────────────────────────
+
+def test_route_geometry_endpoint_serves_exactly_the_display_route():
+    """GET /analytics/route-geometry is what the Trip Map and Demand Hotspots
+    maps draw as the route line: the very vertices trip paths are cut from."""
+    from app.routes.analytics_routes import get_route_geometry
+    out = inspect.unwrap(get_route_geometry)(request=None)
+    assert set(out["directions"]) == {MR, RM}
+    for d, line in out["directions"].items():
+        assert [tuple(p) for p in line] == list(rd.ROUTES[d].pts)
+    assert out["directions"][MR] != out["directions"][RM]            # directions never merged
+
+
+@pytest.mark.parametrize("direction", [MR, RM])
+def test_trip_paths_and_hotspots_lie_on_the_served_route_line(real, direction):
+    """Same geometry on both maps: every drawn trip-path vertex and every
+    on-route hotspot marker lies on the route line the maps draw, and each step
+    of a path follows the route (step length == route distance covered), so no
+    piece takes a straight shortcut across a bend or intersection."""
+    from app.routes.analytics_routes import get_route_display, get_route_geometry, run_merged_analytics
+    db, by_dir = real
+    line = rd.Route([tuple(p) for p in inspect.unwrap(get_route_geometry)(request=None)["directions"][direction]])
+    r = inspect.unwrap(get_route_display)(request=None, trip_ids=",".join(by_dir[direction]), db=db)
+    steps = 0
+    for t in r["trips"]:
+        for piece in t["pieces"]:
+            chs = []
+            for a, b in piece:
+                off, ch, _, _ = line.locate(a, b)
+                assert off < 0.5
+                chs.append(ch)
+            for (a, b), (c, d), c0, c1 in zip(piece, piece[1:], chs, chs[1:]):
+                assert c1 >= c0 - 0.5                                   # forward only
+                assert abs(haversine_m(a, b, c, d) - (c1 - c0)) < 1.0   # along the route, not a chord
+                steps += 1
+    assert steps > 100
+    res = inspect.unwrap(run_merged_analytics)(request=None, trip_ids=",".join(by_dir[direction]),
+                                               eps_m=50.0, min_samples=5, db=db)
+    for c in res["dbscan"]["clusters"]:
+        if c["display_latitude"] is not None:
+            assert line.locate(c["display_latitude"], c["display_longitude"])[0] < 0.5
+
+
+def _recorded_index():
+    import csv
+    from pathlib import Path
+    cell = 2e-4
+    idx = {MR: {}, RM: {}}
+    src = Path(__file__).resolve().parents[1] / "data" / "labeled_gps_logs.csv"
+    with open(src, newline="") as f:
+        for row in csv.DictReader(f):
+            lat, lon = float(row["latitude"]), float(row["longitude"])
+            d = MR if row["direction"] == "0" else RM
+            idx[d].setdefault((int(lat / cell), int(lon / cell)), []).append((lat, lon))
+    return idx, cell
+
+
+def test_display_route_follows_the_recorded_traces_no_corner_cutting():
+    """Every 5 m of each direction's display route lies close to where that
+    direction's jeeps were actually recorded. A chord across a bend or an
+    intersection would run far from every reading; none does. This includes
+    the F. Yuseco -> Felix Huertas corner (MR ~12.9-13.06 km), where OSM maps
+    no drivable way but every MR trace follows the street line."""
+    idx, cell = _recorded_index()
+    for d in (MR, RM):
+        route, worst, near10, n = rd.ROUTES[d], 0.0, 0, 0
+        ch = 0.0
+        while ch <= route.length:
+            lat, lon = route.point_at(ch)
+            i, j = int(lat / cell), int(lon / cell)
+            dist = min((haversine_m(lat, lon, *q) for di in range(-3, 4) for dj in range(-3, 4)
+                        for q in idx[d].get((i + di, j + dj), ())), default=999.0)
+            worst = max(worst, dist); near10 += dist <= 10; n += 1
+            ch += 5.0
+        assert worst <= 20.0, (d, worst)
+        assert near10 / n >= 0.97, (d, near10 / n)
+
+
+def test_display_route_has_no_out_and_back_jogs():
+    """A jog (sharp turn and sharp turn back within 30 m) is what snapping a
+    sample onto a side street or the other carriageway draws. It happened in
+    the gaps between route_roads.json stretches (near LRT R. Papa and at the
+    F. Yuseco / A. H. Lacson junction); a genuine corner is a single turn."""
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location(
+        "build_geom", Path(__file__).resolve().parents[1] / "scripts" / "build_route_display_geometry.py")
+    build = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(build)
+    for d in (MR, RM):
+        assert build.jogs(list(rd.ROUTES[d].pts), turn=45.0) == [], d
