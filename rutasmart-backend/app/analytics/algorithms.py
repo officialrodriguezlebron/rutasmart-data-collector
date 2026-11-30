@@ -61,102 +61,105 @@ def kalman_smooth(points: "List[GPSPoint]") -> "List[GPSPoint]":
     return out
 
 
+# Kalman track restarts. A constant-velocity filter must not carry its
+# velocity across a long silence or a physically impossible jump.
+KALMAN_SIGMA_A = 0.3          # m/s^2, process (acceleration) noise, unchanged
+KALMAN_MAX_GAP_S = 60.0       # longer gap between readings: restart the filter
+KALMAN_MAX_SPEED_MS = 50.0    # 180 km/h implied by two readings: a jump, not motion
+
+
 def _kalman_smooth_one(points: "List[GPSPoint]") -> "List[GPSPoint]":
     """
-    Apply a 2D constant-velocity Kalman Filter to a time-ordered list of GPS points.
-    Returns new GPSPoint objects with smoothed lat/lon; all other fields preserved.
+    2-D constant-velocity Kalman filter over ONE trip's time-ordered readings.
+    Returns new GPSPoint objects with smoothed lat/lon; all other fields kept.
 
-    Only applied to GOOD and ACCEPTABLE quality logs. POOR logs are passed
-    through unchanged (they are excluded from DBSCAN regardless of smoothing).
+    Model (per axis, north and east independent):
+        state [y, x, vy, vx] in metres from the first reading;
+        F uses the ACTUAL elapsed time dt between readings;
+        Q is the standard white-noise-acceleration covariance per axis,
+          sigma_a^2 * [[dt^4/4, dt^3/2], [dt^3/2, dt^2]] for (y, vy) and (x, vx).
+    The previous Q was sigma_a^2 * G G^T with one shared G for both axes, a
+    rank-1 matrix that only allowed EQUAL north and east accelerations; on
+    this north-south route it pushed smoothed positions hundreds of metres to
+    kilometres sideways (about 62% of fixture readings > 100 m off the route).
 
-    The filter runs forward-only (causal) — suitable for real-time use.
-    For post-trip analytics a Kalman smoother (RTS smoother) would give better
-    results but requires the full trajectory; causal filter is used here for
-    consistency with the streaming data model.
+    Time and jumps:
+      - dt = 0 (duplicate timestamp): update without moving the prediction;
+      - dt > KALMAN_MAX_GAP_S: restart the track at this reading;
+      - a missing timestamp: the reading is passed through unsmoothed and the
+        filter state is left as it was;
+      - an implied speed above KALMAN_MAX_SPEED_MS from the last accepted
+        reading is a jump (e.g. the trace restarting at the other terminal):
+        GOOD / ACCEPTABLE readings restart the track there; a POOR reading is
+        passed through unsmoothed without updating the filter.
+    POOR readings that are not jumps update the filter with 200 m noise and
+    keep their raw position in the output (they are excluded from DBSCAN).
+
+    The filter runs forward-only (causal), as before.
     """
     if len(points) < 2:
         return points
 
     import copy
 
-    # Degrees-to-metres conversion at Manila latitude (~14.65°N)
-    # Used to convert state in metres back to degrees for output
-    LAT_M_PER_DEG = 111_320.0                              # ~constant
+    LAT_M_PER_DEG = 111_320.0
     LON_M_PER_DEG = 111_320.0 * math.cos(math.radians(14.65))
-
-    def deg_to_m(lat_deg, lon_deg, ref_lat, ref_lon):
-        return (
-            (lat_deg - ref_lat) * LAT_M_PER_DEG,
-            (lon_deg - ref_lon) * LON_M_PER_DEG,
-        )
-
-    def m_to_deg(dy, dx, ref_lat, ref_lon):
-        return (
-            ref_lat + dy / LAT_M_PER_DEG,
-            ref_lon + dx / LON_M_PER_DEG,
-        )
-
-    # Reference origin — first point
     ref_lat = points[0].latitude
     ref_lon = points[0].longitude
 
-    # State: [y (m), x (m), vy (m/s), vx (m/s)]
-    dt = 3.0  # seconds between GPS logs (nominal interval)
+    def to_m(lat_deg, lon_deg):
+        return (lat_deg - ref_lat) * LAT_M_PER_DEG, (lon_deg - ref_lon) * LON_M_PER_DEG
 
-    # State transition matrix (constant velocity)
-    F = np.array([
-        [1, 0, dt, 0 ],
-        [0, 1, 0,  dt],
-        [0, 0, 1,  0 ],
-        [0, 0, 0,  1 ],
-    ], dtype=float)
+    H = np.array([[1, 0, 0, 0], [0, 1, 0, 0]], dtype=float)
+    I4 = np.eye(4)
 
-    # Measurement matrix (we observe lat, lon → y, x)
-    H = np.array([
-        [1, 0, 0, 0],
-        [0, 1, 0, 0],
-    ], dtype=float)
+    def transition(dt):
+        F = np.array([[1, 0, dt, 0], [0, 1, 0, dt], [0, 0, 1, 0], [0, 0, 0, 1]], dtype=float)
+        q = KALMAN_SIGMA_A ** 2 * np.array([[dt ** 4 / 4, dt ** 3 / 2], [dt ** 3 / 2, dt ** 2]])
+        Q = np.zeros((4, 4))
+        Q[np.ix_([0, 2], [0, 2])] = q
+        Q[np.ix_([1, 3], [1, 3])] = q
+        return F, Q
 
-    # Process noise covariance (acceleration uncertainty)
-    sigma_a = 0.3  # m/s²
-    G = np.array([[0.5*dt**2], [0.5*dt**2], [dt], [dt]])
-    Q = sigma_a**2 * G @ G.T
+    state = None                 # [[y], [x], [vy], [vx]]
+    P = None
+    last = None                  # (timestamp, y, x) of the last accepted reading
 
-    # Initial state
-    y0, x0 = deg_to_m(points[0].latitude, points[0].longitude, ref_lat, ref_lon)
-    state = np.array([[y0], [x0], [0.0], [0.0]])
-
-    # Initial covariance — high uncertainty
-    P = np.eye(4) * 100.0
+    def start(y, x):
+        return np.array([[y], [x], [0.0], [0.0]]), I4 * 100.0
 
     smoothed = []
     for pt in points:
-        # Measurement noise from GPS accuracy (1σ)
-        sigma_r = pt.accuracy if pt.gps_quality_flag != "POOR" else 200.0
-        R = np.eye(2) * sigma_r**2
-
-        # Predict
-        state = F @ state
-        P     = F @ P @ F.T + Q
-
-        # Measurement
-        y_m, x_m = deg_to_m(pt.latitude, pt.longitude, ref_lat, ref_lon)
-        z = np.array([[y_m], [x_m]])
-
-        # Update
-        S = H @ P @ H.T + R
-        K = P @ H.T @ np.linalg.inv(S)
-        state = state + K @ (z - H @ state)
-        P     = (np.eye(4) - K @ H) @ P
-
-        # Convert smoothed state back to degrees
-        sm_lat, sm_lon = m_to_deg(float(state[0, 0]), float(state[1, 0]), ref_lat, ref_lon)
-
         new_pt = copy.copy(pt)
-        # Only update position for GOOD/ACCEPTABLE; leave POOR as-is
+        if pt.timestamp is None:
+            smoothed.append(new_pt)          # cannot be placed in time
+            continue
+        y_m, x_m = to_m(pt.latitude, pt.longitude)
+        if state is None:
+            state, P = start(y_m, x_m)
+        else:
+            dt = (_ts_key(pt.timestamp) - _ts_key(last[0])).total_seconds()
+            jump = math.hypot(y_m - last[1], x_m - last[2])
+            if dt < 0 or dt > KALMAN_MAX_GAP_S or jump > KALMAN_MAX_SPEED_MS * max(dt, 1.0):
+                if pt.gps_quality_flag == "POOR" and 0 <= dt <= KALMAN_MAX_GAP_S:
+                    smoothed.append(new_pt)  # an outlier: keep it raw, filter untouched
+                    continue
+                state, P = start(y_m, x_m)
+            else:
+                F, Q = transition(max(dt, 0.0))
+                state = F @ state
+                P = F @ P @ F.T + Q
+                sigma_r = pt.accuracy if pt.gps_quality_flag != "POOR" else 200.0
+                R = np.eye(2) * sigma_r ** 2
+                z = np.array([[y_m], [x_m]])
+                S = H @ P @ H.T + R
+                K = P @ H.T @ np.linalg.inv(S)
+                state = state + K @ (z - H @ state)
+                P = (I4 - K @ H) @ P
+        last = (pt.timestamp, y_m, x_m)
         if pt.gps_quality_flag != "POOR":
-            new_pt.latitude  = sm_lat
-            new_pt.longitude = sm_lon
+            new_pt.latitude = ref_lat + float(state[0, 0]) / LAT_M_PER_DEG
+            new_pt.longitude = ref_lon + float(state[1, 0]) / LON_M_PER_DEG
         smoothed.append(new_pt)
 
     return smoothed
