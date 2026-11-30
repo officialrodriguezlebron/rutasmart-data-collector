@@ -41,6 +41,27 @@ EARTH_RADIUS_M = 6_371_000  # metres — kept; used for eps_rad conversions belo
 #   - W-DBSCAN             — Weighted DBSCAN using occupancy as density weight
 
 def kalman_smooth(points: "List[GPSPoint]") -> "List[GPSPoint]":
+    """Kalman-smooth each trip separately; output in the input order.
+
+    The filter carries a position and velocity state from one reading to the
+    next, so it must never run from one vehicle's trace into another's. Each
+    trip is filtered on its own readings, in the order given (callers pass
+    readings time-ordered per trip), and every smoothed point is returned at
+    its input position. A single trip gives exactly the previous result.
+    """
+    by_trip: dict = {}
+    for i, p in enumerate(points):
+        by_trip.setdefault(_trip_key(p), []).append(i)
+    if len(by_trip) <= 1:
+        return _kalman_smooth_one(points)
+    out = list(points)
+    for idx in by_trip.values():
+        for i, sp in zip(idx, _kalman_smooth_one([points[i] for i in idx])):
+            out[i] = sp
+    return out
+
+
+def _kalman_smooth_one(points: "List[GPSPoint]") -> "List[GPSPoint]":
     """
     Apply a 2D constant-velocity Kalman Filter to a time-ordered list of GPS points.
     Returns new GPSPoint objects with smoothed lat/lon; all other fields preserved.
@@ -215,13 +236,10 @@ def run_wdbscan(
     # ── Velocity gate (same rationale as run_dbscan) ─────────────────────────
     # Exclude MOVING points (>1.0 m/s) before clustering to prevent the
     # density-chaining that collapses dense / merged traces into one cluster.
-    clean_sorted_pre = sorted(clean_logs, key=lambda p: p.timestamp)
-    vel_pre = {
-        p.log_id: v
-        for p, v in zip(clean_sorted_pre, compute_velocities(clean_sorted_pre))
-    }
+    # Speeds within each trip only (velocities_by_reading).
+    vel_pre = velocities_by_reading(clean_logs)
     MOVING_THRESHOLD_MS = 1.0
-    gated = [p for p in clean_logs if vel_pre.get(p.log_id, 0.0) <= MOVING_THRESHOLD_MS]
+    gated = [p for p in clean_logs if speed_of(vel_pre, p) <= MOVING_THRESHOLD_MS]
     if len(gated) >= min_samples:
         clean_logs = gated
 
@@ -276,11 +294,7 @@ def run_wdbscan(
             )
 
     # Compute velocities on clean_logs for cluster type classification
-    clean_sorted = sorted(clean_logs, key=lambda p: p.timestamp)
-    vel_map = {
-        p.log_id: v
-        for p, v in zip(clean_sorted, compute_velocities(clean_sorted))
-    }
+    vel_map = velocities_by_reading(clean_logs)     # within each trip only
 
     dbscan_noise_count = int(sum(1 for l in orig_labels if l == -1))
     clusters: List[StopCluster] = []
@@ -306,7 +320,7 @@ def run_wdbscan(
         demand_tier = classify_demand(max_occ, official_capacity)
         peak_period = _most_common_period([categorise_time(t) for t in times])
 
-        member_velocities = [vel_map.get(p.log_id, 0.0) for p in cluster_pts]
+        member_velocities = [speed_of(vel_map, p) for p in cluster_pts]
         avg_vel = float(np.mean(member_velocities)) if member_velocities else 0.0
         c_type  = classify_cluster_type(avg_vel)
 
@@ -446,6 +460,69 @@ def compute_velocities(points: List[GPSPoint]) -> List[float]:
     return velocities
 
 
+def _trip_key(p) -> tuple:
+    """Identity of the trip a reading belongs to. A missing trip id is keyed
+    by the reading itself, so it is never sequenced with another vehicle."""
+    tid = getattr(p, "trip_id", None)
+    return ("trip", str(tid)) if tid not in (None, "") else ("reading", id(p))
+
+
+def _ts_key(ts):
+    """Comparable UTC instant for a timestamp (naive = UTC, aware converted)."""
+    if ts is not None and ts.tzinfo is not None:
+        from datetime import timezone
+        return ts.astimezone(timezone.utc).replace(tzinfo=None)
+    return ts
+
+
+def velocities_by_reading(points: List[GPSPoint]) -> dict:
+    """Speed (m/s) of every reading, computed ONLY between consecutive
+    readings of the SAME trip, in timestamp order.
+
+    Merged runs pool several trips. Sorting the pooled readings by time and
+    differencing neighbours (the previous behaviour) measured "speed" between
+    two vehicles whenever trips overlapped in time, so parked vehicles at
+    different stops looked like they were moving and real stops vanished.
+
+    Keyed by (trip key, log_id). Rules:
+      - each trip is sorted by timestamp (stable: equal timestamps keep input
+        order); its first reading has speed 0.0, as for a single trip;
+      - equal timestamps within a trip give 0.0 (compute_velocities);
+      - a reading without a timestamp cannot be placed in its trip's sequence:
+        it gets 0.0 and is left out of the sequence, so its neighbours are
+        compared with each other, never with another vehicle;
+      - a reading without a trip id is its own sequence (speed 0.0).
+    For a single trip this equals compute_velocities over that trip sorted by
+    time, i.e. the previous result.
+    """
+    trips: dict = {}
+    for p in points:
+        trips.setdefault(_trip_key(p), []).append(p)
+    out = {}
+    for key, seq in trips.items():
+        timed = [p for p in seq if p.timestamp is not None]
+        for p in seq:
+            if p.timestamp is None:
+                out[(key, p.log_id)] = 0.0
+        timed.sort(key=lambda p: _ts_key(p.timestamp))
+        # Same rule as compute_velocities, on normalised UTC instants.
+        prev = None
+        for p in timed:
+            v = 0.0
+            if prev is not None:
+                dt = (_ts_key(p.timestamp) - _ts_key(prev.timestamp)).total_seconds()
+                if dt > 0:
+                    v = haversine_distance(prev.latitude, prev.longitude, p.latitude, p.longitude) / dt
+            out[(key, p.log_id)] = v
+            prev = p
+    return out
+
+
+def speed_of(vel: dict, p) -> float:
+    """Look up a reading's speed from velocities_by_reading()."""
+    return vel.get((_trip_key(p), p.log_id), 0.0)
+
+
 def classify_cluster_type(avg_velocity_ms: float) -> str:
     """
     Classify a cluster by the average speed of its member logs.
@@ -526,12 +603,8 @@ def run_dbscan(
                              total_input=total_input,
                              noise_ratio=noise_ratio)
 
-    # ── Compute per-log velocities (needs time-sorted clean_logs) ────────────
-    clean_logs_sorted = sorted(clean_logs, key=lambda p: p.timestamp)
-    velocities_map = {
-        p.log_id: v
-        for p, v in zip(clean_logs_sorted, compute_velocities(clean_logs_sorted))
-    }
+    # ── Per-reading speed, within each trip only (velocities_by_reading) ─────
+    velocities_map = velocities_by_reading(clean_logs)     # within each trip only
 
     # ── Velocity gate: exclude MOVING points from clustering input ───────────
     # Moving-segment points (>1.0 m/s) bridge adjacent stops and chain them
@@ -544,7 +617,7 @@ def run_dbscan(
     cluster_logs = clean_logs
     if exclude_moving:
         gated = [p for p in clean_logs
-                 if velocities_map.get(p.log_id, 0.0) <= MOVING_THRESHOLD_MS]
+                 if speed_of(velocities_map, p) <= MOVING_THRESHOLD_MS]
         moving_excluded = len(clean_logs) - len(gated)
         if len(gated) >= min_samples:
             cluster_logs = gated
@@ -594,7 +667,7 @@ def run_dbscan(
         peak_period  = _most_common_period([categorise_time(t) for t in times])
 
         # velocity classification
-        member_velocities = [velocities_map.get(p.log_id, 0.0) for p in cluster_pts]
+        member_velocities = [speed_of(velocities_map, p) for p in cluster_pts]
         avg_vel = float(np.mean(member_velocities)) if member_velocities else 0.0
         c_type  = classify_cluster_type(avg_vel)
 
@@ -992,11 +1065,7 @@ def run_sensitivity_analysis(
     )
 
     # Velocities computed once
-    clean_sorted = sorted(clean_logs, key=lambda p: p.timestamp)
-    vel_map = {
-        p.log_id: v
-        for p, v in zip(clean_sorted, compute_velocities(clean_sorted))
-    }
+    vel_map = velocities_by_reading(clean_logs)     # within each trip only
 
     results = []
 
@@ -1026,7 +1095,7 @@ def run_sensitivity_analysis(
                 lons = [p.longitude for p in pts]
                 centroids.append((float(np.mean(lats)), float(np.mean(lons))))
 
-                vels   = [vel_map.get(p.log_id, 0.0) for p in pts]
+                vels   = [speed_of(vel_map, p) for p in pts]
                 avg_v  = float(np.mean(vels)) if vels else 0.0
                 ctype  = classify_cluster_type(avg_v)
                 if ctype == "TRUE_STOP":       true_stop  += 1
