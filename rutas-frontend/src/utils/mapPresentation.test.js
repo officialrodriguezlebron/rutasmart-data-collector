@@ -127,11 +127,20 @@ const preview = read("components/StopZonePublishPreview.jsx");
 test("Trip / Day map: route-constrained path by default, raw GPS only as a diagnostic", () => {
   assert.match(tripMap, /getRouteDisplay\(list\.join\(","\), \{ signal \}\)/);
   assert.match(tripMap, /showTrace && displayPieces\.map/);
-  assert.match(tripMap, /showTrace && !displayPieces\.length && tracks\.map/);   // fallback only
+  assert.doesNotMatch(tripMap, /tracks\.map\(t => t\.points\.length > 1/);    // raw GPS never drawn as the line
   assert.match(tripMap, /const \[showDots, +setShowDots\] += useState\(false\)/);
   assert.match(tripMap, /samplePoints\(filteredLogs, GPS_DETAIL_LIMIT\)/);       // raw readings, sampled
   assert.match(tripMap, /<FitToData logs=\{fitPoints\}/);
   assert.doesNotMatch(tripMap, /snapToRoad|binnedDemandHeat|occupancyHeatPoints/);
+});
+
+test("one route line: Trip Map and Demand Hotspots both draw the backend display route", () => {
+  const hook = read("components/map/useRouteLine.js");
+  assert.match(hook, /getRouteGeometry\(\)/);
+  assert.match(tripMap, /const routeLine = useRouteLine\(direction\);/);
+  assert.match(tripMap, /showRoute && routeLine && \(\s*<Polyline positions=\{routeLine\}/);
+  assert.match(demand, /const corridorPath {2}= useRouteLine\(direction\);/);
+  assert.doesNotMatch(demand, /data\/corridor/);                                // no second geometry
 });
 
 test("Trip / Day map: heat from trip-aware segments; markers at display positions", () => {

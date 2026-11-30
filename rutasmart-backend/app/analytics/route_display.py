@@ -147,6 +147,14 @@ def _display_polylines() -> Dict[str, Sequence[Tuple[float, float]]]:
 
 
 ROUTES: Dict[str, Route] = {d: Route(p) for d, p in _display_polylines().items()}
+ROUTE_SOURCE = ("route_display_geometry.json (OSM centre-line, display only)"
+                if DISPLAY_GEOMETRY_FILE.exists() else "analytical corridor polyline")
+
+
+def route_geometry() -> Dict[str, List[List[float]]]:
+    """The display route of each direction as [lat, lon] lists: exactly the
+    vertices trip paths are cut from (Route.subpath) and markers are placed on."""
+    return {d: [[lat, lon] for lat, lon in r.pts] for d, r in ROUTES.items()}
 
 
 @dataclass
