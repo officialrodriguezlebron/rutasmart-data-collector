@@ -224,7 +224,11 @@ def publish_stop_zones(
     route+direction combination only.
 
     Each direction is published independently so both can coexist in the DB.
-    Uses thesis-validated parameters: ε = 15 m, minPts = 10.
+    Clusters with eps = 30 m, min_samples = 20 (the values _publish_stop_zones
+    passes to run_dbscan; an earlier docstring said 15 m / 10). Speed for the
+    stop/moving gate is computed within each trip (algorithms.velocities_by_
+    reading), so re-publishing after that change can change the zones;
+    publishing is only ever this explicit ADMIN request.
 
     ADMIN only. Publishing atomically replaces the stored stop zones for a
     route+direction, so an unauthorised caller could overwrite published

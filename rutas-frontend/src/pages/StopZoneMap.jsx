@@ -209,7 +209,7 @@ function PassengerMap({ zones, direction, onClose }) {
         }).addTo(map)
       );
     });
-  }, [snapped, sel, filter, total]); // eslint-disable-line
+  }, [snapped, sel, filter, total]);
 
   const selZone = snapped.find(z => z.cluster_id === sel);
   const selTier = selZone ? getTier(selZone.rank, total) : null;
@@ -326,20 +326,23 @@ export default function StopZoneMap({
   routeId   = "MR-001",
   direction = "MALANDAY-RECTO",
 }) {
-  const [zones,   setZones]   = useState([]);
-  const [loading, setLoading] = useState(true);
+  // The result remembers which route/direction it belongs to, so a change of
+  // direction shows "loading" (and no stale stops) until its own stops arrive,
+  // without resetting state inside the effect.
+  const key = `${routeId}|${direction}`;
+  const [result,  setResult]  = useState({ key: null, zones: [] });
   const [open,    setOpen]    = useState(false);
+  const loading = result.key !== key;
+  const zones   = loading ? [] : result.zones;
 
   useEffect(() => {
     let dead = false;
-    setLoading(true);
-    setZones([]);
     // Stops for THIS direction; cached per direction (services/api.js)
     getPublicStopZones(routeId, direction)
-      .then(d => { if (!dead) { setZones(d.stop_zones || []); setLoading(false); } })
-      .catch(() => { if (!dead) setLoading(false); });
+      .then(d => { if (!dead) setResult({ key, zones: d.stop_zones || [] }); })
+      .catch(() => { if (!dead) setResult({ key, zones: [] }); });
     return () => { dead = true; };
-  }, [routeId, direction]); // re-fetch when direction changes
+  }, [routeId, direction, key]); // re-fetch when direction changes
 
   if (loading) return (
     <div style={{ display:"flex", alignItems:"center", gap:10, padding:"12px 16px",

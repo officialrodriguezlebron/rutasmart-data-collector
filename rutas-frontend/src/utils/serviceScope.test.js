@@ -356,3 +356,19 @@ test("frontend CSV guard matches the backend rule (leading spaces / apostrophes 
   for (const v of ["  =1+1", " \t@x", "'=already", "''+x"]) assert.equal(csvCell(v), v.includes(",") || /["\r\n]/.test(v) ? csvCell(v) : `'${v}`, v);
   for (const v of ["a=b", "x-1", "O'Neil", "'quoted", "  -5"]) assert.equal(csvCell(v), v, v);
 });
+
+// ── lint fixes keep behaviour: no setState inside effect bodies ──────────────
+test("public stop map: a direction change shows loading and no stale stops until its own stops arrive", () => {
+  const src = code("pages/StopZoneMap.jsx");
+  assert.match(src, /const key = `\$\{routeId\}\|\$\{direction\}`;/);
+  assert.match(src, /const loading = result\.key !== key;/);
+  assert.match(src, /const zones {3}= loading \? \[\] : result\.zones;/);
+  assert.match(src, /\.catch\(\(\) => \{ if \(!dead\) setResult\(\{ key, zones: \[\] \}\); \}\)/);   // error: empty, not stuck loading
+  assert.doesNotMatch(src, /setLoading\(|setZones\(/);
+});
+
+test("backend health starts 'down' when no API URL is configured", () => {
+  const src = code("hooks/useBackendHealth.js");
+  assert.match(src, /useState\(API \? "checking" : "down"\)/);
+  assert.match(src, /if \(!API\) return undefined;/);
+});

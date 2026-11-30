@@ -16,13 +16,12 @@ const API = import.meta.env.VITE_API_URL;
  * Returns: "checking" | "up" | "down"
  */
 export function useBackendHealth({ intervalMs = 30000 } = {}) {
-  const [status, setStatus] = useState("checking");
+  // No API URL configured means the backend can never be reached: start
+  // "down" instead of setting it from inside the effect.
+  const [status, setStatus] = useState(API ? "checking" : "down");
 
   useEffect(() => {
-    if (!API) {
-      setStatus("down");
-      return;
-    }
+    if (!API) return undefined;
 
     let cancelled = false;
 
