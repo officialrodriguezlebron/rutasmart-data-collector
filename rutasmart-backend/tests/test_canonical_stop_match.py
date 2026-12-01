@@ -532,7 +532,7 @@ def test_centroid_is_never_moved_to_the_stop(real, direction):
             assert m["distance_m"] == d <= 150.0
             assert (m["band"] == BAND_NAMED) <= (d <= 75.0)
         else:
-            assert m["label_source"] in (SOURCE_ROAD, SOURCE_GENERIC) and m["display_name"].strip()
+            assert m["label_source"] in (SOURCE_ROAD, "BETWEEN_VERIFIED_STOPS", SOURCE_GENERIC) and m["display_name"].strip()
             assert m["canonical_stop_id"] is None and m["physical_location_id"] is None
         assert m["display_name"].strip() and m["display_name"] != "Unnamed demand hotspot"
 

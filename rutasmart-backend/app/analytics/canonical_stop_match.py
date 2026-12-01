@@ -23,8 +23,12 @@ Every hotspot gets a non-empty label; `label_source` says where it came from:
     ROAD                UNNAMED, but the centroid is unmistakably on one named
                         road of the route (app/analytics/route_roads.py):
                         "Along <road>" — a road, not a stop or a landmark
-    GENERIC             UNNAMED otherwise: "Unnamed stop area at <lat>, <lon>",
-                        stable because it is derived from the centroid only
+    BETWEEN_VERIFIED_STOPS  UNNAMED, on the route line: "Between <stop> and
+                        <stop>" (the nearest eligible stops either side in the
+                        direction of travel), or "Past <stop>" / "Before <stop>"
+    GENERIC             UNNAMED otherwise (off the route): "Stop area at
+                        <lat>, <lon>", stable because it is derived from the
+                        centroid only. Never "Unnamed" (user rule, 2026-12-01).
 
 A name means "this hotspot lies within the naming radius of this verified
 stop". The canonical coordinate is a reference for the name only: the hotspot
@@ -88,6 +92,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 # (lat, lon, lat, lon) — the same function corridor map-matching uses.
 from app.analytics.corridor import haversine_m
 from app.analytics.route_roads import road_at
+from app.analytics.route_geometry import DIRECTIONS as ROUTE_DIRECTIONS, line as route_line
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 REGISTRY_FILE = DATA_DIR / "canonical_stops.csv"
@@ -109,13 +114,19 @@ BOTH = "BOTH"
 BAND_NAMED, BAND_NEAR, BAND_UNNAMED = "NAMED", "NEAR", "UNNAMED"
 SOURCE_STOP, SOURCE_NEAR, SOURCE_ROAD, SOURCE_GENERIC = (
     "VERIFIED_STOP", "NEAR_VERIFIED_STOP", "ROAD", "GENERIC")
+# No verified stop within 150 m and no certain road: named by the verified
+# stops on either side of it along the route, in the direction of travel.
+SOURCE_BETWEEN = "BETWEEN_VERIFIED_STOPS"
+BETWEEN_MAX_OFF_M = 100.0   # the point (and each stop used) must be this close to the route line
 # A detected cluster is a place vehicles stopped; that alone does not show
 # passenger demand, so the fallback name says "stop area". Names are computed
 # when zones are read (published_stop_zones stores no name), so this renames
 # existing published zones too without touching stored records.
 # (Before 2026-11-30 the prefix was "Demand hotspot"; a frontend served by an
 # older backend relabels that wording for display, see adminFormatters.js.)
-GENERIC_PREFIX = "Unnamed stop area"
+# Last resort only (off the route, or no verified stop on the route at all).
+# Never "Unnamed": the user ruled that out on 2026-12-01.
+GENERIC_PREFIX = "Stop area"
 INVALID_LABEL = GENERIC_PREFIX + " (no valid coordinate)"
 
 
@@ -242,14 +253,63 @@ class CanonicalStopMatch:
     # the hotspot, and the label must not be read as one.
     label_source: str = ""
     road_name: Optional[str] = None             # ROAD only
+    between_from: Optional[str] = None          # BETWEEN only: verified stop before it
+    between_to: Optional[str] = None            # BETWEEN only: verified stop after it
 
     def to_dict(self) -> dict:
         return asdict(self)
 
 
+def _project(lat: float, lon: float, pts: Sequence[Tuple[float, float]]) -> Tuple[float, float]:
+    """(chainage m, offset m) of (lat, lon) on a (lat, lon) polyline, in a
+    local flat projection around the point (accurate to well under 1% over
+    the route's few kilometres either side)."""
+    kx = math.cos(math.radians(lat)) * 111320.0
+    ky = 110540.0
+    best_off, best_ch, run = math.inf, 0.0, 0.0
+    for (a_lat, a_lon), (b_lat, b_lon) in zip(pts, pts[1:]):
+        ax, ay = (a_lon - lon) * kx, (a_lat - lat) * ky
+        dx, dy = (b_lon - a_lon) * kx, (b_lat - a_lat) * ky
+        l2 = dx * dx + dy * dy
+        t = 0.0 if l2 == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / l2))
+        off = math.hypot(ax + t * dx, ay + t * dy)
+        if off < best_off:
+            best_off, best_ch = off, run + t * math.sqrt(l2)
+        run += math.sqrt(l2)
+    return best_ch, best_off
+
+
+def between_stops(lat: float, lon: float, direction: Optional[str],
+                  stops: Sequence["CanonicalStop"]) -> Optional[Tuple[Optional[str], Optional[str]]]:
+    """(verified stop before, verified stop after) along the route in the
+    direction of travel, or None when the point is off the route line or no
+    eligible stop lies on it. A mixed-direction selection uses the
+    Malanday -> Recto line and the BOTH stops (those that serve it)."""
+    pts = route_line(direction if direction in ROUTE_DIRECTIONS else ROUTE_DIRECTIONS[0])
+    here, off = _project(lat, lon, pts)
+    if off > BETWEEN_MAX_OFF_M:
+        return None
+    marks = []
+    for s in stops:
+        if not (s.eligible and s.serves(direction)):
+            continue
+        ch, s_off = _project(s.latitude, s.longitude, pts)
+        if s_off <= BETWEEN_MAX_OFF_M:
+            marks.append((ch, s.canonical_name))
+    if not marks:
+        return None
+    marks.sort()
+    before = [n for ch, n in marks if ch <= here]
+    after = [n for ch, n in marks if ch > here]
+    return (before[-1] if before else None), (after[0] if after else None)
+
+
 def _unnamed(reason: str, lat: Optional[float] = None, lon: Optional[float] = None,
-             direction: Optional[str] = None, **kw) -> CanonicalStopMatch:
-    """An UNNAMED hotspot, labelled by the route road or, failing that, its centroid."""
+             direction: Optional[str] = None, stops: Optional[Sequence["CanonicalStop"]] = None,
+             **kw) -> CanonicalStopMatch:
+    """An UNNAMED hotspot (no verified stop within NEAR_M): labelled by the
+    route road, else by the verified stops either side of it along the route
+    ("Between A and B"), else "Stop area at <lat>, <lon>"."""
     if lat is None or lon is None:
         return CanonicalStopMatch(BAND_UNNAMED, INVALID_LABEL, reason=reason,
                                   label_source=SOURCE_GENERIC, **kw)
@@ -258,6 +318,14 @@ def _unnamed(reason: str, lat: Optional[float] = None, lon: Optional[float] = No
         return CanonicalStopMatch(BAND_UNNAMED, "Along %s" % road, label_source=SOURCE_ROAD,
                                   road_name=road, reason=reason + "; on the route along %s" % road,
                                   **kw)
+    span = between_stops(lat, lon, direction, stops) if stops else None
+    if span and (span[0] or span[1]):
+        a, b = span
+        text = ("Between %s and %s" % (a, b) if a and b and a != b
+                else "Past %s" % a if a else "Before %s" % b)
+        return CanonicalStopMatch(BAND_UNNAMED, text, label_source=SOURCE_BETWEEN,
+                                  between_from=a, between_to=b,
+                                  reason=reason + "; on the route " + text[0].lower() + text[1:], **kw)
     return CanonicalStopMatch(BAND_UNNAMED, generic_label(lat, lon), reason=reason,
                               label_source=SOURCE_GENERIC, **kw)
 
@@ -268,7 +336,7 @@ def name_hotspot(lat: Any, lon: Any, direction: Optional[str],
     if not valid_coordinate(lat, lon):
         return _unnamed("hotspot centroid is not a valid coordinate")
     lat, lon = float(lat), float(lon)
-    here = dict(lat=lat, lon=lon, direction=direction)
+    here = dict(lat=lat, lon=lon, direction=direction, stops=stops)
     ranked = sorted(((haversine_m(lat, lon, s.latitude, s.longitude), s)
                      for s in stops if s.eligible and s.serves(direction)),
                     key=lambda t: (t[0], t[1].canonical_stop_id))

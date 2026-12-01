@@ -133,8 +133,33 @@ def test_unmatched_hotspot_on_the_route_is_named_after_its_road():
 def test_no_road_is_guessed_at_a_road_change_or_off_the_route(point, direction):
     assert rr.road_at(*point, direction) is None
     m = name_hotspot(*point, direction, csm.CANDIDATES)
-    assert (m.band, m.label_source) == (BAND_UNNAMED, SOURCE_GENERIC)
-    assert m.display_name == generic_label(*point) == "Unnamed stop area at %.4f, %.4f" % point
+    assert m.band == BAND_UNNAMED and m.road_name is None and m.label_source != SOURCE_ROAD
+    if point == OFF_ROUTE:            # off the line: no stops either side, last-resort label
+        assert m.label_source == SOURCE_GENERIC
+        assert m.display_name == generic_label(*point) == "Stop area at %.4f, %.4f" % point
+    else:                             # on the line at a road change: named by the stops either side
+        assert m.label_source == csm.SOURCE_BETWEEN
+        assert m.display_name.startswith(("Between ", "Past ", "Before "))
+    assert "Unnamed" not in m.display_name
+
+
+def test_between_names_the_verified_stops_either_side_in_travel_order():
+    # The stop area from the 2026-12-01 screenshot, on the Malanday -> Recto line.
+    m = name_hotspot(14.6257, 120.9786, MR, csm.CANDIDATES)
+    assert m.label_source == csm.SOURCE_BETWEEN and m.band == BAND_UNNAMED
+    assert m.canonical_stop_id is None and m.physical_location_id is None
+    assert m.display_name == "Between %s and %s" % (m.between_from, m.between_to)
+    line = csm.route_line(MR)
+    here = csm._project(14.6257, 120.9786, line)[0]
+    on_line = {}
+    for s in csm.CANDIDATES:
+        if s.eligible and s.serves(MR):
+            ch, off = csm._project(s.latitude, s.longitude, line)
+            if off <= csm.BETWEEN_MAX_OFF_M:
+                on_line[s.canonical_name] = ch
+    a, b = on_line[m.between_from], on_line[m.between_to]
+    assert a <= here < b
+    assert not [n for n, c in on_line.items() if a < c < b]    # the nearest stop on each side
 
 
 def test_generic_label_is_stable_and_never_blank():
@@ -189,8 +214,9 @@ def _assert_all_labelled(clusters, direction):
         m = c["canonical_stop_match"]
         assert m is not None, c["cluster_id"]
         assert m["display_name"].strip() and m["display_name"] != "Unnamed demand hotspot"
-        assert m["label_source"] in (SOURCE_STOP, SOURCE_NEAR, SOURCE_ROAD, SOURCE_GENERIC)
-        if m["label_source"] in (SOURCE_ROAD, SOURCE_GENERIC):
+        assert m["label_source"] in (SOURCE_STOP, SOURCE_NEAR, SOURCE_ROAD, csm.SOURCE_BETWEEN, SOURCE_GENERIC)
+        assert "Unnamed" not in m["display_name"]
+        if m["label_source"] in (SOURCE_ROAD, csm.SOURCE_BETWEEN, SOURCE_GENERIC):
             assert m["band"] == BAND_UNNAMED and m["canonical_stop_id"] is None
         if m["physical_location_id"]:
             assert m["band"] == BAND_NAMED

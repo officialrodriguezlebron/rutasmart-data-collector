@@ -364,8 +364,8 @@ test("inspector pages never name a stop area a 'demand hotspot' or the heat 'dem
   const { hotspotLabel } = await import("./adminFormatters.js");
   const { HEAT_LEGEND, markerKind } = await import("./mapPresentation.js");
   const generic = stopAreaLabel(hotspotLabel({ band: "UNNAMED", label_source: "GENERIC", display_name: "Demand hotspot at 14.6196, 120.9820" }, {}));
-  assert.equal(generic.text, "Unnamed stop area at 14.6196, 120.9820");
-  assert.equal(stopAreaLabel(hotspotLabel(null, { cluster_id: 3 })).text, "Unnamed stop area 3");
+  assert.equal(generic.text, "Stop area at 14.6196, 120.9820");
+  assert.equal(stopAreaLabel(hotspotLabel(null, { cluster_id: 3 })).text, "Stop area 3");
   const named = hotspotLabel({ band: "NAMED", canonical_name: "Monumento", display_name: "Monumento", distance_m: 12 }, {});
   assert.equal(stopAreaLabel(named), named);                                       // verified names untouched
   assert.doesNotMatch(HEAT_LEGEND.title, /demand/i);

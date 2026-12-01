@@ -55,9 +55,9 @@ test("an unmatched hotspot on the route is named after its road, not as a stop",
 });
 
 test("an unmatched hotspot off any named road gets the stable centroid label", () => {
-  const l = hotspotLabel({ band: "UNNAMED", display_name: "Unnamed stop area at 14.6196, 120.9820",
+  const l = hotspotLabel({ band: "UNNAMED", display_name: "Stop area at 14.6196, 120.9820",
     label_source: "GENERIC", distance_m: 255.2 }, cluster);
-  assert.equal(l.text, "Unnamed stop area at 14.6196, 120.9820");
+  assert.equal(l.text, "Stop area at 14.6196, 120.9820");
   assert.equal(l.text, genericHotspotLabel(cluster));        // same text as the backend
   assert.equal(l.source, HOTSPOT_SOURCE.GENERIC);
   assert.equal(l.tone, "unnamed");
@@ -80,17 +80,17 @@ test("no payload ever renders as blank or as the old Unnamed wording", () => {
     assert.equal(l.physicalLocationId, null);
   }
   // without a cluster the label is still non-empty
-  assert.equal(hotspotLabel(null).text, "Unnamed stop area");
-  assert.equal(hotspotLabel(null, { cluster_id: 3 }).text, "Unnamed stop area 3");
+  assert.equal(hotspotLabel(null).text, "Stop area");
+  assert.equal(hotspotLabel(null, { cluster_id: 3 }).text, "Stop area 3");
 });
 
 test("a legacy 'Demand hotspot at …' name from an older backend is shown as a stop area", () => {
   const legacy = hotspotLabel({ band: "UNNAMED", display_name: "Demand hotspot at 14.6196, 120.9820",
     label_source: "GENERIC", distance_m: 255.2 }, cluster);
-  assert.equal(legacy.text, "Unnamed stop area at 14.6196, 120.9820");
+  assert.equal(legacy.text, "Stop area at 14.6196, 120.9820");
   assert.equal(legacy.source, HOTSPOT_SOURCE.GENERIC);
-  assert.equal(zoneDisplayName("Demand hotspot at 14.6196, 120.9820"), "Unnamed stop area at 14.6196, 120.9820");
-  assert.equal(zoneDisplayName("Demand hotspot (no valid coordinate)"), "Unnamed stop area (no valid coordinate)");
+  assert.equal(zoneDisplayName("Demand hotspot at 14.6196, 120.9820"), "Stop area at 14.6196, 120.9820");
+  assert.equal(zoneDisplayName("Demand hotspot (no valid coordinate)"), "Stop area (no valid coordinate)");
   for (const keep of ["Monumento LRT", "Near Mercury Drug Store (Malanday)", "Along MacArthur Highway", "", null, undefined]) {
     assert.equal(zoneDisplayName(keep), keep);
   }
@@ -179,7 +179,7 @@ test("marker tooltip, popup, list and findings all use the same label", () => {
 });
 
 test("popups, zoom control, corridor path and fly-to are still wired", () => {
-  assert.match(page, /<Popup className="admin-map-popup">/);
+  assert.match(page, /<Popup className="admin-map-popup" autoPanPaddingTopLeft=\{\[10, 56\]\}/);
   assert.match(page, /zoomControl/);
   assert.match(page, /<Polyline positions=\{corridorPath\}/);
   assert.match(page, /setFlyTarget\(\(prev\) => \(\{ lat: c\.centroid_lat, lon: c\.centroid_lon/);
@@ -204,4 +204,19 @@ test("the muted basemap is scoped to the tile pane of this map only", () => {
   assert.match(rule[2], /filter:/);
   // the shared rule every other map uses is untouched
   assert.match(read("index.css"), /\.leaflet-tile-pane \{\s*filter: invert\(1\) hue-rotate\(180deg\) brightness\(0\.92\) contrast\(0\.88\) saturate\(0\.55\);/);
+});
+
+test("between two verified stops: named by them, never 'Unnamed'; old wording is relabelled", () => {
+  const l = hotspotLabel({ band: "UNNAMED", label_source: "BETWEEN_VERIFIED_STOPS",
+    display_name: "Between Monumento and 5th Avenue", between_from: "Monumento", between_to: "5th Avenue",
+    distance_m: 260 }, cluster);
+  assert.equal(l.text, "Between Monumento and 5th Avenue");
+  assert.equal(l.source, "BETWEEN_VERIFIED_STOPS");
+  assert.match(l.detail, /between verified stops Monumento and 5th Avenue/);
+  assert.equal(l.physicalLocationId, null);
+  assert.equal(zoneDisplayName("Unnamed stop area at 14.6257, 120.9786"), "Stop area at 14.6257, 120.9786");
+  assert.equal(zoneDisplayName("Demand hotspot at 14.6257, 120.9786"), "Stop area at 14.6257, 120.9786");
+  for (const m of [null, { band: "UNNAMED", label_source: "GENERIC", display_name: "Unnamed stop area at 1, 2" }]) {
+    assert.doesNotMatch(hotspotLabel(m, cluster).text, /Unnamed/);
+  }
 });

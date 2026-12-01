@@ -57,7 +57,10 @@ export const phtTimeStr = (utcStr) => {
  *   NEAR             75–150 m, tied or contested         "Near Mercury Drug Store (Malanday)"
  *   UNNAMED · ROAD   no verified stop, but unmistakably   "Along MacArthur Highway"
  *                    on one named road of the route
- *   UNNAMED · GENERIC otherwise, from the centroid only   "Unnamed stop area at 14.6196, 120.9820"
+ *   UNNAMED · BETWEEN on the route, between two verified   "Between Monumento and 5th Avenue"
+ *                    stops (direction of travel)
+ *   UNNAMED · GENERIC otherwise (off the route)           "Stop area at 14.6196, 120.9820"
+ * Nothing is ever labelled "Unnamed" (user rule, 2026-12-01).
  *
  * ROAD and GENERIC are never presented as a verified stop. A missing,
  * malformed or obsolete payload (an older backend, a stale field_stop_match)
@@ -66,20 +69,26 @@ export const phtTimeStr = (utcStr) => {
  */
 export const HOTSPOT_BAND = { NAMED: "NAMED", NEAR: "NEAR", UNNAMED: "UNNAMED" };
 export const HOTSPOT_SOURCE = {
-  STOP: "VERIFIED_STOP", NEAR: "NEAR_VERIFIED_STOP", ROAD: "ROAD", GENERIC: "GENERIC",
+  STOP: "VERIFIED_STOP", NEAR: "NEAR_VERIFIED_STOP", ROAD: "ROAD", BETWEEN: "BETWEEN_VERIFIED_STOPS",
+  GENERIC: "GENERIC",
 };
-export const GENERIC_HOTSPOT_PREFIX = "Unnamed stop area";
+export const GENERIC_HOTSPOT_PREFIX = "Stop area";
+/** Wording a backend sent before 2026-12-01; displayed with the new prefix. */
+const OLD_UNNAMED_PREFIX = "Unnamed stop area";
 /** The generic wording before 2026-11-30. A vehicle stop does not show
  *  passenger demand, so it is never displayed; an older backend may still
  *  send it while deployments catch up. */
 export const LEGACY_GENERIC_PREFIX = "Demand hotspot";
 
-/** A zone / hotspot name as displayed: a legacy "Demand hotspot at …" name
- *  reads "Unnamed stop area at …"; every other name is unchanged. */
+/** A zone / hotspot name as displayed: a legacy "Demand hotspot at …" or
+ *  "Unnamed stop area at …" name reads "Stop area at …"; every other name
+ *  is unchanged. */
 export function zoneDisplayName(name) {
-  return typeof name === "string" && name.startsWith(LEGACY_GENERIC_PREFIX)
-    ? GENERIC_HOTSPOT_PREFIX + name.slice(LEGACY_GENERIC_PREFIX.length)
-    : name;
+  if (typeof name !== "string") return name;
+  for (const old of [LEGACY_GENERIC_PREFIX, OLD_UNNAMED_PREFIX]) {
+    if (name.startsWith(old)) return GENERIC_HOTSPOT_PREFIX + name.slice(old.length);
+  }
+  return name;
 }
 
 /** Same text as the backend's generic_label(): stable, from the centroid alone. */
@@ -120,6 +129,12 @@ export function hotspotLabel(match, cluster) {
       && typeof match.road_name === "string" && match.road_name.trim()) {
     return { ...base, band, source: HOTSPOT_SOURCE.ROAD, text: shown, tone: "road",
              detail: `${NO_STOP}; on the route along ${match.road_name.trim()} (OpenStreetMap road name)` };
+  }
+  if (band === HOTSPOT_BAND.UNNAMED && match?.label_source === HOTSPOT_SOURCE.BETWEEN && shown) {
+    const a = match.between_from, b = match.between_to;
+    const span = a && b ? `between verified stops ${a} and ${b}` : a ? `past verified stop ${a}` : `before verified stop ${b}`;
+    return { ...base, band, source: HOTSPOT_SOURCE.BETWEEN, text: shown, tone: "road",
+             detail: `${NO_STOP}; on the route ${span}` };
   }
   if (band === HOTSPOT_BAND.UNNAMED && match?.label_source === HOTSPOT_SOURCE.GENERIC
       && shown.startsWith(GENERIC_HOTSPOT_PREFIX)) {

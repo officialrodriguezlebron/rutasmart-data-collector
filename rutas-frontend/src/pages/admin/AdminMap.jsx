@@ -309,7 +309,7 @@ export default function AdminMap() {
                             <Tooltip direction="top" offset={[0, -8]}>
                               {hl.text} · {f.trips ?? "—"} of {dirTrips} trips · {st.label.toLowerCase()}
                             </Tooltip>
-                            <Popup className="admin-map-popup">
+                            <Popup className="admin-map-popup" autoPanPaddingTopLeft={[10, 56]} autoPanPaddingBottomRight={[10, 10]}>
                               <div className="admin-map-popup-inner">
                                 <div className="admin-map-popup-name">{hl.text}</div>
                                 <div className="admin-map-popup-id">{type} · Stop area {c.cluster_id}</div>

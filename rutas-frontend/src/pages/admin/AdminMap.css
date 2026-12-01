@@ -278,7 +278,7 @@
 }
 
 /* ── Leaflet popup dark theme override ───────────────────────────────────── */
-.admin-map-wrap .leaflet-popup-content-wrapper {
+.leaflet-popup.admin-map-popup .leaflet-popup-content-wrapper {
   background: #0f1a2e !important;
   border: 1px solid rgba(255,255,255,0.14) !important;
   border-radius: 10px !important;
@@ -287,11 +287,11 @@
   padding: 0 !important;
 }
 
-.admin-map-wrap .leaflet-popup-tip-container {
+.leaflet-popup.admin-map-popup .leaflet-popup-tip-container {
   display: none;
 }
 
-.admin-map-wrap .leaflet-popup-close-button {
+.leaflet-popup.admin-map-popup .leaflet-popup-close-button {
   color: rgba(255,255,255,0.45) !important;
   font-size: 18px !important;
   padding: 6px 10px !important;
@@ -299,9 +299,20 @@
   right: 4px !important;
 }
 
+/* Styled by the popup's own class (the map container changed in the app
+   layout), and kept inside a short map: scroll within, never cut off. */
+.leaflet-popup.admin-map-popup .leaflet-popup-content {
+  margin: 0 !important;
+  width: auto !important;
+  max-width: min(300px, 78vw);
+  max-height: min(260px, 45vh);
+  overflow-y: auto;
+}
+
 .admin-map-popup-inner {
-  padding: 14px 16px 12px;
+  padding: 14px 30px 12px 16px;
   min-width: 200px;
+  text-align: left;
 }
 
 .admin-map-popup-name {
@@ -463,3 +474,7 @@
 .admin-map-row-peak { white-space: normal; }
 .admin-map-head { padding: 0 0 4px; }
 .admin-map-content { padding-left: 0; padding-right: 0; }
+
+@media (max-width: 760px) {
+  .leaflet-popup.admin-map-popup .leaflet-popup-content { max-height: 180px; }
+}

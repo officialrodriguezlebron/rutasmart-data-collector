@@ -20,10 +20,10 @@ FAR = (14.7400, 121.0400)   # nowhere near a verified stop or the route
 
 # ── Published stop names ─────────────────────────────────────────────────────
 def test_generated_generic_names_describe_a_stop_area_not_demand():
-    assert generic_label(14.62, 120.98) == "Unnamed stop area at 14.6200, 120.9800"
-    assert GENERIC_PREFIX == "Unnamed stop area"
+    assert generic_label(14.62, 120.98) == "Stop area at 14.6200, 120.9800"
+    assert GENERIC_PREFIX == "Stop area"
     for text in (generic_label(*FAR), INVALID_LABEL):
-        assert "demand" not in text.lower() and "hotspot" not in text.lower()
+        assert "demand" not in text.lower() and "hotspot" not in text.lower() and "unnamed" not in text.lower()
 
 
 def test_existing_published_rows_are_named_at_read_time_without_a_stored_name():

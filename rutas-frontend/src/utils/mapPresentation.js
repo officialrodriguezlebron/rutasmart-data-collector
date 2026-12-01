@@ -134,7 +134,8 @@ export function markerKind(hl) {
     case "VERIFIED_STOP":      return { kind: "verified", type: "At verified stop" };
     case "NEAR_VERIFIED_STOP": return { kind: "near",     type: "Near verified stop" };
     case "ROAD":               return { kind: "road",     type: "Stop area on a named road (no verified stop)" };
-    default:                   return { kind: "generic",  type: "Unnamed stop area (no verified stop)" };
+    case "BETWEEN_VERIFIED_STOPS": return { kind: "road", type: "Stop area between verified stops (no verified stop here)" };
+    default:                   return { kind: "generic",  type: "Stop area off the route (no verified stop)" };
   }
 }
 

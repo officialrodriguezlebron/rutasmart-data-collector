@@ -218,9 +218,10 @@ export function peakWindow(summary, direction) {
 }
 
 /**
- * The inspector's name for a stop area. Generic names are already "Unnamed
- * stop area at lat, lon" (backend and hotspotLabel, which also relabels the
- * legacy "Demand hotspot" wording); kept as the single hook the pages use.
+ * The inspector's name for a stop area. Generic names are already "Stop area
+ * at lat, lon" (backend and hotspotLabel, which also relabels the legacy
+ * "Demand hotspot" / "Unnamed stop area" wording); kept as the single hook
+ * the pages use.
  */
 export function stopAreaLabel(hl) {
   if (hl?.source !== "GENERIC") return hl;
