@@ -353,6 +353,110 @@ def get_stop_areas(
     }
 
 
+# ── Historical recorded occupancy per route segment (app/analytics/occupancy_segments.py)
+OCC_WINDOWS = {"ALL": "ALL", "MORNING": "Morning Peak", "MIDDAY": "Midday",
+               "AFTERNOON": "Afternoon Peak", "OFFPEAK": "Off-Peak"}
+
+
+def _occupancy_points(trip_ids: list, db: Session) -> dict:
+    """Only the columns the occupancy calculation reads, for several trips in
+    one query: position, quality, passengers aboard and both times."""
+    from types import SimpleNamespace
+    out: dict = {tid: [] for tid in trip_ids}
+    rows = (db.query(GPSLog.trip_id, GPSLog.latitude, GPSLog.longitude, GPSLog.gps_quality_flag,
+                     GPSLog.occupancy_count, GPSLog.timestamp, GPSLog.gps_timestamp)
+            .filter(GPSLog.trip_id.in_(trip_ids))
+            .order_by(GPSLog.trip_id.asc(), GPSLog.timestamp.asc(), GPSLog.id.asc())
+            .all())
+    for tid, lat, lon, q, occ, ts, gts in rows:
+        out[tid].append(SimpleNamespace(latitude=lat, longitude=lon, gps_quality_flag=q,
+                                        occupancy_count=occ, timestamp=ts, gps_timestamp=gts))
+    return out
+
+
+def _occupancy_version(db, date_from=None, date_to=None, direction=None, window="ALL",
+                       all_days=False, **_):
+    """Cache version: the selection's eligible trips and all their readings
+    (count and newest id per trip), and the route geometry. None = no cache."""
+    from app.analytics import service_summary as ss
+    from app.analytics import route_geometry as rg
+    from app.analytics_cache import trips_version
+    _tid, all_days = ss.plain_scope_args(None, all_days)
+    date_from, date_to, err = ss.resolve_scope(db, date_from, date_to, all_days, None)
+    if err or direction not in ss.DIRECTIONS or window not in OCC_WINDOWS:
+        return None
+    trips, _ = ss.eligible_trips(db, date_from, date_to, direction)
+    return ("occ-v1", trips_version(db, [t.trip_id for t in trips]), rg.SHA256)
+
+
+@router.get("/occupancy-segments")
+@limiter.limit(ANALYTICS_RUN_ALL_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+@cached_analytics("occupancy-segments", _occupancy_version)
+def get_occupancy_segments(
+    request: Request,
+    date_from: Optional[str] = Query(default=None, description="Manila service day YYYY-MM-DD"),
+    date_to: Optional[str] = Query(default=None, description="Manila service day YYYY-MM-DD, inclusive"),
+    direction: str = Query(..., pattern="^(MALANDAY-RECTO|RECTO-MALANDAY)$"),
+    window: str = Query(default="ALL", pattern="^(ALL|MORNING|MIDDAY|AFTERNOON|OFFPEAK)$"),
+    all_days: bool = Query(default=False, description="Every recorded service day (dates ignored)"),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Historical RECORDED occupancy per route segment for EVERY eligible trip
+    of one direction in the selection (same eligibility and Manila service
+    days as /service-summary): how often jeeps were at or above their
+    recorded seated capacity, per trip, per segment. Not boardings, demand or
+    a prediction. ADMIN only (router dependency). Readings are aggregated
+    here; none are returned. More than occupancy_segments.MAX_TRIPS eligible
+    trips is refused with HTTP 413 and the counts; nothing is sampled."""
+    from app.analytics import service_summary as ss
+    from app.analytics import occupancy_segments as occ
+    from app.analytics import route_geometry as rg
+    from types import SimpleNamespace
+
+    window = window if isinstance(window, str) else "ALL"
+    _tid, all_days = ss.plain_scope_args(None, all_days)
+    date_from, date_to, err = ss.resolve_scope(db, date_from, date_to, all_days, None)
+    if err:
+        raise HTTPException(status_code=400, detail=err)
+    trips, versions = ss.eligible_trips(db, date_from, date_to, direction)
+    try:
+        res = occ.compute(trips, versions, direction, OCC_WINDOWS[window], lambda ids: _occupancy_points(ids, db))
+    except occ.ScopeTooLarge as e:
+        raise HTTPException(status_code=413, detail={
+            "message": (f"{e.eligible} eligible trips in this selection; occupancy segments are computed for at "
+                        f"most {occ.MAX_TRIPS} at once. Choose fewer days. No partial result is shown."),
+            "eligible_trips": e.eligible, "max_trips": occ.MAX_TRIPS})
+
+    segs = res["segments"]
+    bounds = [SimpleNamespace(centroid_lat=a, centroid_lon=b)
+              for a, b in (occ.point_at(direction, k * occ.SEGMENT_M) for k in range(len(segs)))]
+    bounds.append(SimpleNamespace(**dict(zip(("centroid_lat", "centroid_lon"),
+                                             occ.point_at(direction, occ.line_for(direction).length)))))
+    names = [m.display_name for m in _name_clusters(bounds, direction)]
+    for sgm in segs:
+        i = sgm["index"]
+        sgm.pop("trip_ids", None)
+        sgm["from_name"], sgm["to_name"] = names[i], names[i + 1]
+        sgm["path"] = occ.segment_path(direction, i)
+    days = sorted({ss.service_day(t.start_time) for t in trips})
+    vehicles = {t.jeep_code or t.trip_id for t in trips}
+    return {
+        "scope": {"date_from": date_from, "date_to": date_to, "direction": direction, "window": window,
+                  "window_name": OCC_WINDOWS[window], "all_days": bool(all_days), "service_days": days},
+        "coverage": {"eligible_trips": len(trips), "trips_included": res["trips_included"],
+                     "vehicles": len(vehicles), "max_trips": occ.MAX_TRIPS,
+                     "trips_with_observations": res["trips_with_observations"]},
+        "quality": res["quality"],
+        "method": occ.METHOD_TEXT,
+        "parameters": {"segment_m": occ.SEGMENT_M, "max_offset_m": occ.MAX_OFFSET_M, "max_gap_s": occ.MAX_GAP_S,
+                       "min_trip_seconds": occ.MIN_TRIP_SECONDS, "min_trip_readings": occ.MIN_TRIP_READINGS,
+                       "min_trips_finding": occ.MIN_TRIPS_FINDING, "mostly_share": occ.MOSTLY,
+                       "geometry_version": rg.VERSION},
+        "segments": segs,
+        "ranked": res["ranked"],
+    }
+
+
 # ── The one display route (single source of truth for every map line) ────────
 @router.get("/route-geometry")
 @limiter.limit(ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)

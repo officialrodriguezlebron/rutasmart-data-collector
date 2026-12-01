@@ -442,6 +442,7 @@ def test_summary_and_stop_areas_count_the_same_eligible_trips():
 @pytest.mark.parametrize("path", [
     "/analytics/service-summary?date_from=2026-11-05&date_to=2026-11-05",
     "/analytics/stop-areas?date_from=2026-11-05&date_to=2026-11-05&direction=MALANDAY-RECTO",
+    "/analytics/occupancy-segments?date_from=2026-11-05&date_to=2026-11-05&direction=MALANDAY-RECTO",
 ])
 def test_scoped_endpoints_are_admin_only(path):
     from app import main

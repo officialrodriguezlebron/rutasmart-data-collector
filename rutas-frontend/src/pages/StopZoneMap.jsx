@@ -10,9 +10,11 @@
  * The line is the approved route geometry (data/routeGeometry.js) for the
  * chosen direction; the published coordinates were snapped onto that same
  * line by the backend, and the terminals are the line's own end points.
+ *
+ * The map is shown in the page straight away (no "View map" card or
+ * full-screen overlay); it is rebuilt when the direction changes.
  */
 import { useEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_OPTIONS } from "../config/basemap";
@@ -39,8 +41,8 @@ const DIR_LABELS = {
 };
 
 
-// ── Full-screen map ───────────────────────────────────────────────────────
-function PassengerMap({ zones, direction, meta, onClose }) {
+// ── The map, in the page ──────────────────────────────────────────────────
+function PassengerMap({ zones, direction, meta }) {
   const mapEl  = useRef(null);
   const mapRef = useRef(null);
   const mksRef = useRef([]);
@@ -56,11 +58,6 @@ function PassengerMap({ zones, direction, meta, onClose }) {
     return { ...z, lat: point[0], lon: point[1], basis: stopBasis(z) };
   });
   const verifiedN = snapped.filter(z => z.basis.verified).length;
-
-  useEffect(() => {
-    document.body.style.overflow = "hidden";
-    return () => { document.body.style.overflow = ""; };
-  }, []);
 
   // Init map — draw road and terminals immediately, no waiting
   useEffect(() => {
@@ -160,11 +157,10 @@ function PassengerMap({ zones, direction, meta, onClose }) {
   const regN    = snapped.filter(z => z.rank/total <= 0.45).length;
   const isRet   = direction === "RECTO-MALANDAY";
 
-  // Portalled to <body>: a transformed ancestor would otherwise become the
-  // containing block of this fixed overlay and cut it short on phones.
-  return createPortal(
-    <div role="dialog" aria-modal="true" aria-label="Where jeepneys stop" style={{ position:"fixed", inset:0, zIndex:9999, display:"flex",
-      flexDirection:"column", background:"#050f1e", fontFamily:"'DM Sans',sans-serif" }}>
+  return (
+    <section aria-label="Where jeepneys stop" className="szm-inline" style={{ position:"relative", display:"flex",
+      flexDirection:"column", background:"#050f1e", fontFamily:"'DM Sans',sans-serif",
+      borderRadius:14, overflow:"hidden", border:"1px solid rgba(255,255,255,.10)" }}>
 
       {/* Top bar */}
       <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between",
@@ -181,10 +177,6 @@ function PassengerMap({ zones, direction, meta, onClose }) {
             {meta?.publishedAt ? ` · published ${new Date(meta.publishedAt).toLocaleDateString()}` : ""}
           </div>
         </div>
-        <button onClick={onClose} aria-label="Close stop map" style={{ background:"rgba(255,255,255,.10)", minHeight:44,
-          border:"1px solid rgba(255,255,255,.18)", borderRadius:99, color:"#fff",
-          padding:"8px 18px", fontSize:13, fontWeight:700,
-          cursor:"pointer", fontFamily:"inherit" }}>Close</button>
       </div>
 
       {/* Filter pills + direction badge */}
@@ -244,7 +236,7 @@ function PassengerMap({ zones, direction, meta, onClose }) {
       )}
 
       {/* Map */}
-      <div ref={mapEl} style={{ flex:1, zIndex:1 }} />
+      <div ref={mapEl} className="szm-map" style={{ zIndex:1 }} />
 
       {/* Legend */}
       <div style={{ padding:"9px 16px", background:"rgba(0,0,0,.75)",
@@ -266,8 +258,7 @@ function PassengerMap({ zones, direction, meta, onClose }) {
           {OBSERVED_NOTE}
         </span>
       </div>
-    </div>,
-    document.body,
+    </section>
   );
 }
 
@@ -284,7 +275,6 @@ export default function StopZoneMap({
   // without resetting state inside the effect.
   const key = `${routeId}|${direction}`;
   const [result,  setResult]  = useState({ key: null, zones: [], meta: null });
-  const [open,    setOpen]    = useState(false);
   const loading = result.key !== key;
   const zones   = loading ? [] : result.zones;
   const meta    = loading ? null : result.meta;
@@ -321,52 +311,7 @@ export default function StopZoneMap({
     </div>
   );
 
-  const freqN = zones.filter(z => z.rank/zones.length <= 0.15).length;
-  const isRet = direction === "RECTO-MALANDAY";
-
-  return (<>
-    <button onClick={() => setOpen(true)} style={{
-      display:"flex", alignItems:"center", justifyContent:"space-between",
-      width:"100%", padding:"14px 18px",
-      background: isRet ? "rgba(180,120,0,.12)" : "rgba(25,118,210,.14)",
-      border: `1.5px solid ${isRet ? "rgba(180,120,0,.35)" : "rgba(25,118,210,.38)"}`,
-      borderRadius:18, color:"#fff", cursor:"pointer",
-      fontFamily:"'DM Sans',sans-serif", transition:"background .15s", textAlign:"left",
-    }}
-      onMouseEnter={e => e.currentTarget.style.background = isRet ? "rgba(180,120,0,.22)" : "rgba(25,118,210,.26)"}
-      onMouseLeave={e => e.currentTarget.style.background = isRet ? "rgba(180,120,0,.12)" : "rgba(25,118,210,.14)"}
-    >
-      <span style={{ display:"flex", alignItems:"center", gap:12 }}>
-        <span style={{ fontSize:24,
-          background: isRet ? "rgba(180,120,0,.20)" : "rgba(25,118,210,.22)",
-          borderRadius:12, padding:"6px 10px", display:"flex", alignItems:"center" }}>
-          &#x1F68F;
-        </span>
-        <span>
-          <span style={{ display:"block", fontSize:15, fontWeight:800, letterSpacing:"-0.3px" }}>
-            Where jeepneys stop
-          </span>
-          <span style={{ display:"block", fontSize:11,
-            color:"rgba(255,255,255,.62)", fontWeight:500, marginTop:2 }}>
-            {DIR_LABELS[direction]} · {zones.length} stop areas · {freqN} major
-          </span>
-        </span>
-      </span>
-      <span style={{
-        background: isRet ? "#a67c00" : "#1976d2",
-        borderRadius:99, padding:"6px 16px",
-        fontSize:12, fontWeight:800, color:"#fff", flexShrink:0,
-        boxShadow:`0 2px 8px ${isRet ? "rgba(180,120,0,.40)" : "rgba(25,118,210,.40)"}`,
-      }}>View Map</span>
-    </button>
-
-    {open && (
-      <PassengerMap
-        zones={zones}
-        direction={direction}
-        meta={meta}
-        onClose={() => setOpen(false)}
-      />
-    )}
-  </>);
+  // The map straight away; keyed by route and direction so it is rebuilt
+  // (route line, terminals) when the direction changes.
+  return <PassengerMap key={key} zones={zones} direction={direction} meta={meta} />;
 }

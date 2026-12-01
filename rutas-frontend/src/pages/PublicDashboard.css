@@ -673,3 +673,6 @@
 .pd-foot { margin: 18px 0 0; font-size: 11.5px; text-align: center; color: var(--rs-text-3); }
 
 .pd-app { padding-top: calc(14px + env(safe-area-inset-top, 0px)); padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px)); }
+
+/* Where jeepneys stop: the map in the page, sized to the screen. */
+.szm-inline .szm-map { height: clamp(320px, calc(100dvh - 380px), 600px); flex: none; }

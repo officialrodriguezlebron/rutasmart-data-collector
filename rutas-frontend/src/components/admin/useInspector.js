@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
-import { getServiceSummary } from "../../services/api";
+import { getServiceSummary, getOccupancySegments } from "../../services/api";
 import {
   requestErrorText as errorText, DIRECTIONS, fmtDay, daysBetween, MAX_DAYS,
 } from "../../utils/serviceScope";
@@ -130,4 +130,37 @@ export function useDaySelection({ allowAll = false, defaultDirection = "MALANDAY
   const rangeText = !from ? "All dates" : from === to ? fmtDay(from) : `${fmtDay(from)} to ${fmtDay(to)}`;
 
   return { from, to, direction, scope, rangeText, hint, pickDay, allDays, setDirection, inRange, setQuery };
+}
+
+/**
+ * GET /analytics/occupancy-segments for a query ({dateFrom, dateTo} or
+ * {allDays}, direction, window). A null query waits. A refusal (413: too
+ * many trips) is reported with its own message, never as an empty result.
+ */
+export function useOccupancy(query, token = 0) {
+  const key = query
+    ? JSON.stringify([Boolean(query.allDays), query.dateFrom ?? null, query.dateTo ?? null,
+      query.direction, query.window ?? "ALL", token])
+    : "";
+  const seen = useRef(token);
+  const [res, setRes] = useState({ key: null, data: null, error: null });
+  useEffect(() => {
+    if (!query) return undefined;
+    let cancelled = false;
+    const force = seen.current !== token;
+    seen.current = token;
+    getOccupancySegments(query, { force })
+      .then((r) => { if (!cancelled) setRes({ key, data: r.data, error: null }); })
+      .catch((e) => {
+        if (cancelled) return;
+        const d = e?.response?.data?.detail;
+        const msg = e?.response?.status === 413 && d?.message ? d.message : errorText(e, "the occupancy segments");
+        setRes({ key, data: null, error: msg });
+      });
+    return () => { cancelled = true; };
+    // key encodes the query and the token.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  const current = Boolean(query) && res.key === key;
+  return { data: current ? res.data : null, error: current ? res.error : null, loading: Boolean(query) && !current };
 }

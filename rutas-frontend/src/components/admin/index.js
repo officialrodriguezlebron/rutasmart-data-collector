@@ -20,4 +20,4 @@ export { default as LoadFactorChart } from "./LoadFactorChart";
 export {
   Tabs, TabPanel, Segmented, DirectionSwitch, DayPicker, WindowCards, StopAreaRows, MapAutoSize,
 } from "./AppView";
-export { useRefresh, useSummary, useFitHeight, useDaySelection } from "./useInspector";
+export { useRefresh, useSummary, useFitHeight, useDaySelection, useOccupancy } from "./useInspector";

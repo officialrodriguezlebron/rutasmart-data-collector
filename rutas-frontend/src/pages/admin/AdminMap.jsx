@@ -25,6 +25,7 @@ import {
   useRefresh, useSummary, useFitHeight,
 } from "../../components/admin";
 import "../AdminDashboard.css";
+import OccupancyHeatmap from "./OccupancyHeatmap";
 import "./AdminMap.css";
 
 /**
@@ -58,6 +59,7 @@ const TABS = [
   { id: "map", label: "Map" },
   { id: "findings", label: "Findings" },
   { id: "windows", label: "Time windows" },
+  { id: "occupancy", label: "Occupancy" },
 ];
 
 function BoundsFitter({ points }) {
@@ -433,6 +435,18 @@ export default function AdminMap() {
                   <StopAreaRows findings={listed} dirTrips={dirTrips} onShow={(f) => showOnMap(f.cluster)} />
                 </>
               )}
+            </TabPanel>
+          )}
+
+          {tab === "occupancy" && (
+            <TabPanel id="occupancy">
+              {trip && (
+                <p className="rs-card-note" role="note">
+                  Historical occupancy uses every eligible trip of the chosen days, not only the trip picked above.
+                </p>
+              )}
+              <OccupancyHeatmap direction={direction} days={all.data?.available_days ?? []}
+                daysLoading={all.loading} token={token} />
             </TabPanel>
           )}
 

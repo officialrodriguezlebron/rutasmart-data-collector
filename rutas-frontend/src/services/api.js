@@ -226,6 +226,15 @@ export const getServiceSummary = (scope = {}, { force = false } = {}) => {
  * scope. Heavy and rate limited server-side, where it is also cached on the
  * trips' data, so the client keeps it for a minute.
  */
+/**
+ * Historical recorded occupancy per route segment (every eligible trip of
+ * one direction in the selection; aggregated on the server, no raw readings).
+ * window: ALL | MORNING | MIDDAY | AFTERNOON | OFFPEAK.
+ */
+export const getOccupancySegments = (scope, { force = false } = {}) => {
+  const qs = `${scopeQuery(scope)}&window=${encodeURIComponent(scope.window ?? "ALL")}`;
+  return cached(`occupancy:${qs}`, () => API.get(`/analytics/occupancy-segments?${qs}`), { ttlMs: 60000, force });
+};
 export const getStopAreas = (scope, { force = false } = {}) => {
   const qs = scopeQuery(scope);
   return cached(`stopareas:${qs}`, () => API.get(`/analytics/stop-areas?${qs}`), { ttlMs: 60000, force });
