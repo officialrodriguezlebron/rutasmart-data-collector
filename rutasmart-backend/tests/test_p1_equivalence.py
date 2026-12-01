@@ -23,8 +23,22 @@ DIRS = ["MALANDAY-RECTO", "RECTO-MALANDAY"]
 new_preview = inspect.unwrap(new.preview_stop_zones)          # no cache, no limiter
 new_recs = inspect.unwrap(new.get_stop_zone_recommendations)
 new_actions = inspect.unwrap(new.get_action_items)
-# publish now carries a slowapi limit (R2); call the endpoint below it.
-new_publish = functools.partial(inspect.unwrap(new.publish_stop_zones), request=None)
+# publish now carries a slowapi limit (R2); call the endpoint below it. It
+# publishes only the reviewed preview, so pass that preview's fingerprint.
+_publish = functools.partial(inspect.unwrap(new.publish_stop_zones), request=None)
+
+
+def new_publish(route_id, direction, db):
+    fp = new_preview(request=None, route_id=route_id, direction=direction, db=db)["fingerprint"]
+    return _publish(route_id=route_id, direction=direction, expected_fingerprint=fp, db=db)
+
+
+# Keys the preview added on top of the legacy result (support, checks, the
+# comparison with what is live, eligibility, fingerprint). The legacy keys
+# and their values must be unchanged.
+_ADDED_ZONE_KEYS = {"name", "canonical_stop_match", "rank", "lat", "lon", "cluster_type",
+                    "offset_from_route_m", "trip_count", "trip_share", "visit_count",
+                    "readings_per_visit", "blocking", "warnings"}
 
 
 @pytest.fixture(scope="module")
@@ -61,9 +75,10 @@ def test_preview_matches_per_trip_implementation(real_db, direction):
     after = new_preview(request=None, route_id="MR-001", direction=direction, db=real_db)
     # Identical analytics; the only addition is each zone's name from the
     # canonical matcher, at the position the zone would be published at.
-    strip = lambda z: {k: v for k, v in z.items() if k not in ("name", "canonical_stop_match")}
+    strip = lambda z: {k: v for k, v in z.items() if k not in _ADDED_ZONE_KEYS}
     assert [strip(z) for z in after["clusters"]] == before["clusters"]
-    assert {k: v for k, v in after.items() if k != "clusters"} ==            {k: v for k, v in before.items() if k != "clusters"}
+    assert {k: after[k] for k in before if k != "clusters"} ==         {k: v for k, v in before.items() if k != "clusters"}
+    assert [z["rank"] for z in after["clusters"]] == list(range(1, len(before["clusters"]) + 1))
     from app.analytics.canonical_stop_match import CANDIDATES, name_hotspots
     want = name_hotspots([(z["centroid_lat"], z["centroid_lon"]) for z in after["clusters"]], direction, CANDIDATES)
     assert [z["name"] for z in after["clusters"]] == [m.display_name for m in want]
@@ -75,7 +90,10 @@ def test_publish_writes_identical_zones(real_db):
         out = {}
         for d in DIRS:
             r = fn(route_id="MR-001", direction=d, db=real_db)
-            out[d] = {k: v for k, v in r.items() if k != "published_at"}
+            # publish now also returns its fingerprint, the eligibility rule
+            # and the replaced publication (rollback); the rest is unchanged.
+            out[d] = {k: v for k, v in r.items()
+                      if k not in ("published_at", "fingerprint", "eligibility", "replaced_snapshot")}
         return out, zone_rows(real_db)
 
     before = publish(old.publish_stop_zones)
@@ -117,7 +135,8 @@ def test_action_items_match_and_stop_scaling(real_db):
 def test_preview_issues_a_fixed_number_of_queries(real_db):
     _, n = count_statements(real_db, lambda: new_preview(
         request=None, route_id="MR-001", direction=DIRS[0], db=real_db))
-    assert n == 2                                 # completed trips + one bulk log query
+    # completed trips + one bulk log query + the live zones it is compared with
+    assert n == 3
 
 
 # ── Stop zone names come from the same matcher as every hotspot map ──────────

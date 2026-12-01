@@ -23,9 +23,10 @@ from app.security import require_role
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/log", tags=["GPS Logs"])
 
-# Corridor bounds: Malanday-Recto ±0.05° buffer
-LAT_MIN, LAT_MAX = 14.55, 14.75
-LON_MIN, LON_MAX = 120.95, 121.05
+# GPS acceptance envelope around the route (app/analytics/route_geometry.py).
+from app.analytics.route_geometry import ENVELOPE_LAT, ENVELOPE_LON  # noqa: E402
+LAT_MIN, LAT_MAX = ENVELOPE_LAT
+LON_MIN, LON_MAX = ENVELOPE_LON
 
 
 # ── Per-record rules, shared by the single and the batch endpoint ────────────

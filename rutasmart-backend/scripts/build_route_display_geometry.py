@@ -2,6 +2,9 @@
 per direction (offline, from the same OpenStreetMap snapshot as
 build_route_roads.py).
 
+Input: the approved field-traced line, app/data/routes/MR-001.route.v1.geojson
+(via corridor.py / route_roads.POLYLINES); the output records its version.
+
 The analytical corridor polylines (app/analytics/corridor.py) have vertices up
 to ~300 m apart, so at street zoom a line drawn on them runs along the edge of
 the carriageway and cuts corners at curves (P95 ~10 m from the OSM centre-line,
@@ -39,6 +42,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from app.analytics.corridor import haversine_m  # noqa: E402
+from app.analytics import route_geometry  # noqa: E402
 from app.analytics.route_roads import POLYLINES, load_stretches, project_chainage  # noqa: E402
 
 OUT = Path(__file__).resolve().parent.parent / "app" / "data" / "route_display_geometry.json"
@@ -216,6 +220,10 @@ def main(src):
     OUT.write_text(json.dumps({
         "source": "OpenStreetMap contributors (ODbL), Overpass snapshot; display only",
         "osm_base": meta.get("timestamp_osm_base"),
+        # The approved field-traced line this display line was derived from.
+        "derived_from": {"file": "app/data/routes/" + route_geometry.GEOMETRY_FILE.name,
+                         "version": route_geometry.VERSION,
+                         "fingerprint": route_geometry.SHA256},
         "method": {"sample_m": SAMPLE_M, "snap_m": SNAP_M, "max_bearing_diff": MAX_BEARING_DIFF,
                    "simplify_m": SIMPLIFY_M, "switch_m": SWITCH_M,
                    "roads": "route_roads.json stretch names; in a gap, the neighbouring stretches' roads",

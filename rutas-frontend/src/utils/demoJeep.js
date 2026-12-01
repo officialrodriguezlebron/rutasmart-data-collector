@@ -1,9 +1,10 @@
 /**
  * The public map's simulated jeepney — a demonstration, never a vehicle.
  *
- * Path: the route's own approved geometry, data/corridor.js (the field-traced
- * KML corridor the public maps already draw): Malanday -> Recto along
- * CORRIDOR, then Recto -> Malanday along RETURN_CORRIDOR, repeated.
+ * Path: the approved route geometry, data/routeGeometry.js (the field-traced
+ * MR-001 line the public map draws): Malanday -> Recto along that direction's
+ * line, then Recto -> Malanday along the return line, repeated. The marker is
+ * interpolated between consecutive vertices, so it never leaves the drawn line.
  *
  * Position is a pure function of the clock (deterministic): a reload, a
  * second tab or a WebView resume all show the same place, with no state and
@@ -13,20 +14,12 @@
  * Speed: DEMO_SPEED_MS (about 4x a typical jeepney) so that motion is visible
  * without staring; the label says it is a demonstration, not a schedule.
  */
-import { CORRIDOR, RETURN_CORRIDOR } from "../data/corridor.js";
+import { routeLine } from "../data/routeGeometry.js";
+import { haversineM as meters } from "./geo.js";
 
 export const DEMO_LABEL = "Simulated jeepney — demonstration only";
 export const DEMO_SPEED_MS = 25;          // metres per second along the line
 export const DEMO_TICK_MS = 1000;         // marker update interval while visible
-
-const R = 6371000;
-const toRad = (d) => (d * Math.PI) / 180;
-function meters(a, b) {
-  const dLat = toRad(b[0] - a[0]);
-  const dLon = toRad(b[1] - a[1]);
-  const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a[0])) * Math.cos(toRad(b[0])) * Math.sin(dLon / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
-}
 
 /** A usable line: >= 2 finite points inside Metro Manila, >= 5 km long, no jumps > 2 km. */
 export function validateLine(points) {
@@ -67,7 +60,7 @@ function along(line, dist) {
  * Build the demo path, or explain why it is unavailable. Never invents
  * coordinates: an invalid line gives { ok: false, reason }.
  */
-export function createDemoPath(outbound = CORRIDOR, inbound = RETURN_CORRIDOR) {
+export function createDemoPath(outbound = routeLine("MALANDAY-RECTO"), inbound = routeLine("RECTO-MALANDAY")) {
   const a = validateLine(outbound);
   if (!a.ok) return { ok: false, reason: `Malanday to Recto line: ${a.reason}` };
   const b = validateLine(inbound);

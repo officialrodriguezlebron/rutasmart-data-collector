@@ -54,7 +54,8 @@ import { filterLogsByQuality } from "../utils/logQuality";
 import { createLatestGate, isAbortError } from "../utils/latestRequest";
 import HeatLayer from "../components/map/HeatLayer";
 import MapLegend from "../components/map/MapLegend";
-import { CORRIDOR, RETURN_CORRIDOR } from "../data/corridor";
+import { routeLine as approvedRouteLine, ROUTE_CENTER, GPS_ENVELOPE } from "../data/routeGeometry";
+import { haversineM as haversineMeters } from "../utils/geo";
 import { useRouteLine } from "../components/map/useRouteLine";
 import "./TripMap.css";
 
@@ -67,8 +68,8 @@ L.Icon.Default.mergeOptions({
 });
 
 // ── Constants ─────────────────────────────────────────────────────────────
-const CORRIDOR_CENTER = [14.6600, 120.975];
-const CORRIDOR_BOUNDS = [[14.55, 120.95], [14.75, 121.05]];
+const CORRIDOR_CENTER = ROUTE_CENTER;
+const CORRIDOR_BOUNDS = GPS_ENVELOPE;
 const GPS_DETAIL_LIMIT = 2000;          // raw readings drawn at most, on request
 const PATH_COLOR = "#fb923c";
 
@@ -91,7 +92,7 @@ const QUALITY_COLORS = {
   POOR:       "#c62828",
 };
 
-const corridorFor = (direction) => (direction === RM ? RETURN_CORRIDOR : CORRIDOR);
+const corridorFor = (direction) => approvedRouteLine(direction === RM ? RM : "MALANDAY-RECTO");
 
 /** Passenger-observations in a cluster: the ranking used for which names
  *  are shown first (same metric as the heat, aggregated). */
@@ -121,18 +122,6 @@ function MapEvents({ onZoom, onBackgroundClick }) {
   return null;
 }
 
-// ── Distance utility (Haversine, meters) ──────────────────────────────────
-function haversineMeters(a, b) {
-  const R = 6371000;
-  const toRad = (d) => (d * Math.PI) / 180;
-  const dLat = toRad(b[0] - a[0]);
-  const dLon = toRad(b[1] - a[1]);
-  const lat1 = toRad(a[0]);
-  const lat2 = toRad(b[0]);
-  const x = Math.sin(dLat / 2) ** 2 +
-            Math.sin(dLon / 2) ** 2 * Math.cos(lat1) * Math.cos(lat2);
-  return 2 * R * Math.asin(Math.sqrt(x));
-}
 
 // ── Auto-fit to the actual trip geometry (the corridor only as a fallback) ─
 function FitToData({ logs, fallback, fitTrigger }) {

@@ -5,6 +5,7 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../../config/basemap";
 import { useRouteLine } from "../../components/map/useRouteLine";
+import { ROUTE_CENTER } from "../../data/routeGeometry";
 import { hotspotLabel, HOTSPOT_LABEL_TONE } from "../../utils/adminFormatters";
 import { LEGEND_SWATCH, ROUTE_HEAT_OPTIONS, hotspotOutline, markerKind, markerPosition, segmentHeat } from "../../utils/mapPresentation";
 import {
@@ -201,7 +202,7 @@ export default function AdminMap() {
                   </div>
                   <MapContainer
                     key={direction}
-                    center={[14.65, 120.97]}
+                    center={ROUTE_CENTER}
                     zoom={13}
                     style={{ width: "100%" }}
                     className="admin-map-muted"

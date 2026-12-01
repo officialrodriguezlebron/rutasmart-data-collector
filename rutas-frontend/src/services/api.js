@@ -268,13 +268,25 @@ export const importTripCSV = (file) => {
 };
   
 // ── Stop Zones ─────────────────────────────────────────────────────────────
-/** Publishing replaces zones, so every cached zone read is dropped. */
-export const publishStopZones  = (routeId, direction) =>
-  API.post(`/admin/route/${routeId}/publish-stops?direction=${encodeURIComponent(direction)}`)
-    .then((r) => {
-      ["published:", "stopzones:"].forEach((p) => apiCache.invalidate(p));
-      return r;
-    });
+/** Publishing replaces zones, so every cached zone read is dropped. The
+ *  fingerprint is the reviewed preview's: the backend refuses (409) when the
+ *  candidates it recomputes differ from what was reviewed. */
+const dropZoneCaches = (r) => {
+  ["published:", "stopzones:"].forEach((p) => apiCache.invalidate(p));
+  return r;
+};
+export const publishStopZones  = (routeId, direction, fingerprint) =>
+  API.post(`/admin/route/${encodeURIComponent(routeId)}/publish-stops?direction=${encodeURIComponent(direction)}`
+    + `&expected_fingerprint=${encodeURIComponent(fingerprint || "")}`)
+    .then(dropZoneCaches);
+/** Every stored field of one direction's live zones, with a checksum (rollback file). */
+export const getStopZoneSnapshot = (routeId, direction) =>
+  API.get(`/admin/route/${encodeURIComponent(routeId)}/stop-zones/snapshot?direction=${encodeURIComponent(direction)}`);
+/** Roll one direction back to a saved snapshot. */
+export const restoreStopZones = (routeId, direction, snapshot) =>
+  API.post(`/admin/route/${encodeURIComponent(routeId)}/stop-zones/restore?direction=${encodeURIComponent(direction)}`,
+    { confirm_direction: direction, snapshot })
+    .then(dropZoneCaches);
 export const getPublishedStops = (routeId, direction) =>
   cached(`published:${routeId}:${direction}`, () =>
     API.get(`/admin/route/${routeId}/published-stops?direction=${encodeURIComponent(direction)}`));

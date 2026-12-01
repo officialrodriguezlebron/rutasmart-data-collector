@@ -7,6 +7,7 @@ import StopZonePublishPreview from "../../components/StopZonePublishPreview";
 import { getPublishedStops } from "../../services/api";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../../config/basemap";
 import { useRouteLine } from "../../components/map/useRouteLine";
+import { ROUTE_CENTER } from "../../data/routeGeometry";
 import { hotspotLabel, phtDateStr, zoneDisplayName } from "../../utils/adminFormatters";
 import { markerPosition } from "../../utils/mapPresentation";
 import {
@@ -247,7 +248,7 @@ export default function AdminStopZones() {
 
               <div className="rs-panel" style={{ marginTop: 16, padding: 0, overflow: "hidden" }}>
                 <div className="rs-map">
-                  <MapContainer key={direction} center={[14.63, 120.98]} zoom={12} zoomControl>
+                  <MapContainer key={direction} center={ROUTE_CENTER} zoom={12} zoomControl>
                     <FitView points={points} focus={focusPos} />
                     <TileLayer url={TILE_URL} attribution={TILE_ATTRIBUTION} maxZoom={TILE_MAX_ZOOM} />
                     {routeLine && <Polyline positions={routeLine} pathOptions={{ color: "#42a5f5", opacity: 0.5, weight: 2.5 }} />}

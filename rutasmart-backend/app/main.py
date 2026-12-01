@@ -23,6 +23,7 @@ from app.routes.trip_routes import router as trip_router
 from app.routes.gps_routes import router as gps_router
 from app.routes.analytics_routes import router as analytics_router
 from app.analytics.ml_optimized_dbscan import router as ml_router
+from app.analytics.route_geometry import in_envelope
 from app.routes.ml_random_forest import router as rf_router
 from app.security import require_role
 
@@ -499,9 +500,7 @@ async def import_trip_csv(request: Request, file: UploadFile = File(...),
             skipped += 1
             continue
 
-        LAT_MIN, LAT_MAX = 14.55,  14.75
-        LON_MIN, LON_MAX = 120.95, 121.05
-        out_of_corridor  = not (LAT_MIN <= lat <= LAT_MAX and LON_MIN <= lon <= LON_MAX)
+        out_of_corridor  = not in_envelope(lat, lon)
 
         if out_of_corridor:
             quality = GPSQualityEnum.POOR

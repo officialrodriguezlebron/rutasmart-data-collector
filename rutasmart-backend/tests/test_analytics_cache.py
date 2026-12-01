@@ -160,8 +160,10 @@ def test_publishing_changes_the_recommendations_key(db):
     d = "MALANDAY-RECTO"
     empty = recs(request=None, route_id="MR-001", direction=d, db=db)
     assert empty["zones"] == []
+    fp = inspect.unwrap(stop_zone_routes.preview_stop_zones)(
+        request=None, route_id="MR-001", direction=d, db=db)["fingerprint"]
     inspect.unwrap(stop_zone_routes.publish_stop_zones)(
-        request=None, route_id="MR-001", direction=d, db=db)
+        request=None, route_id="MR-001", direction=d, expected_fingerprint=fp, db=db)
     after = recs(request=None, route_id="MR-001", direction=d, db=db)
     assert after["zones"], "publish must be visible immediately, not after a TTL"
 

@@ -1,18 +1,30 @@
 /**
- * StopZonePublishPreview — full-screen comparison modal
+ * StopZonePublishPreview: review and publish the passenger map's stop zones,
+ * one direction at a time.
  *
- * Shows side-by-side mini Leaflet maps of currently-published stop zones
- * (LIVE) vs. newly-detected clusters (PENDING) so an admin can review
- * both corridors before committing a publish.
+ * Left map: what is live. Right map: the candidates publish would write,
+ * computed by the backend exactly as publish computes them (all eligible
+ * trips; GET /admin/route/:id/preview-stops). Both maps draw the approved
+ * route line (data/routeGeometry.js), the line the zones are snapped onto
+ * and the line passengers see.
  *
- * Review gate: each direction requires 3 seconds of visible review before
- * its publish button activates. "Publish Both" requires both reviewed.
+ * A stop zone is an observed vehicle stop (GPS dwell), not a measured
+ * boarding or passenger demand; nothing here says otherwise.
+ *
+ * Publishing a direction:
+ *   1. the live zones are saved as a rollback file (snapshot download); if
+ *      that fails, nothing is published;
+ *   2. the admin confirms;
+ *   3. the request carries the preview's fingerprint, so the backend
+ *      publishes only what was reviewed (409 if the data changed) and refuses
+ *      while any candidate fails a blocking check.
+ * "Restore from file" puts a saved snapshot back (rollback).
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
-  CircleMarker, MapContainer, TileLayer, Tooltip, useMap,
+  CircleMarker, MapContainer, Polyline, TileLayer, Tooltip, useMap,
 } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../config/basemap";
@@ -20,72 +32,34 @@ import {
   getCanonicalStops,
   getPublishedStops,
   getStopZonePreview,
+  getStopZoneSnapshot,
   publishStopZones,
+  restoreStopZones,
 } from "../services/api";
+import { routeLine, ROUTE_CENTER } from "../data/routeGeometry";
 import { hotspotLabel } from "../utils/adminFormatters";
 import { STOP_STYLE, markerKind } from "../utils/mapPresentation";
 import { stopsForDirection } from "../utils/tripMapData";
+import { candidateStatus, downloadJson, snapshotFilename } from "../utils/stopPublication";
 import "./StopZonePublishPreview.css";
 
-// ── Constants ─────────────────────────────────────────────────────────────
-const MAP_CENTER  = [14.66, 120.975];
-const MATCH_M     = 60;   // metres — threshold for "same stop"
+const DIRS = ["MALANDAY-RECTO", "RECTO-MALANDAY"];
+const DIR_LABEL = { "MALANDAY-RECTO": "Malanday → Recto", "RECTO-MALANDAY": "Recto → Malanday" };
+const ROUTE_COLOR = { "MALANDAY-RECTO": "#42a5f5", "RECTO-MALANDAY": "#00b4d8" };
+const STATUS_COLOR = { ok: "#30d158", warn: "#ffd60a", block: "#ff453a", live: "#8e9ab0" };
 
-const DEMAND_COLORS = {
-  Normal:   "#30d158",
-  Moderate: "#ffd60a",
-  High:     "#ff9f0a",
-  Critical: "#ff453a",
-};
-
-// Reference stops are the verified canonical registry (the same records that
-// name every zone), loaded per direction — not the 70-stop evaluation ground
-// truth, a separate dataset that used to be hard-coded here.
-
-// ── Helpers ───────────────────────────────────────────────────────────────
-function haversineM(a, b) {
-  const R = 6_371_000, rad = d => d * Math.PI / 180;
-  const dLat = rad(b[0] - a[0]), dLon = rad(b[1] - a[1]);
-  return 2 * R * Math.asin(Math.sqrt(
-    Math.sin(dLat / 2) ** 2 +
-    Math.sin(dLon / 2) ** 2 * Math.cos(rad(a[0])) * Math.cos(rad(b[0]))
-  ));
-}
-
-// Normalise lat/lon field name variations from backend responses
 const sLat = s => s.centroid_lat ?? s.latitude ?? s.lat ?? 0;
 const sLon = s => s.centroid_lon ?? s.longitude ?? s.lon ?? 0;
-
-/** A zone's name from the backend matcher (same formatter as every map). */
 const zoneLabel = s => hotspotLabel(s.canonical_stop_match,
   { cluster_id: s.cluster_id, centroid_lat: sLat(s), centroid_lon: sLon(s) });
 
-function computeDiff(published, pending) {
-  const matchedPub = new Set();
-  const added = [], unchanged = [];
 
-  for (const p of pending) {
-    let minD = Infinity, bestIdx = -1;
-    published.forEach((pub, i) => {
-      const d = haversineM([sLat(p), sLon(p)], [sLat(pub), sLon(pub)]);
-      if (d < minD) { minD = d; bestIdx = i; }
-    });
-    if (minD <= MATCH_M && bestIdx >= 0) {
-      matchedPub.add(bestIdx);
-      unchanged.push({ pending: p, published: published[bestIdx] });
-    } else {
-      added.push(p);
-    }
-  }
-  return { added, unchanged, removed: published.filter((_, i) => !matchedPub.has(i)) };
-}
+
 
 // ── Map sync child component ──────────────────────────────────────────────
 function MapSyncer({ selfRef, otherRef, isSyncing }) {
   const map = useMap();
-
   useEffect(() => { selfRef.current = map; }, [map, selfRef]);
-
   useEffect(() => {
     const onMoveEnd = () => {
       if (isSyncing.current) return;
@@ -98,90 +72,40 @@ function MapSyncer({ selfRef, otherRef, isSyncing }) {
     map.on("moveend", onMoveEnd);
     return () => map.off("moveend", onMoveEnd);
   }, [map, otherRef, isSyncing]);
-
   return null;
 }
 
-// ── Demand tier → admin label mapping ────────────────────────────────────
-const ADMIN_TIER = {
-  Critical: { label: "High Demand",   color: "#ff453a" },
-  High:     { label: "High Demand",   color: "#ff9f0a" },
-  Moderate: { label: "Medium Demand", color: "#ffd60a" },
-  Normal:   { label: "Low Demand",    color: "#30d158" },
-};
-
-// ── Confidence derived from point_count ───────────────────────────────────
-function stopConfidence(pointCount) {
-  if (pointCount >= 500) return { label: "High",   color: "#30d158" };
-  if (pointCount >= 150) return { label: "Medium", color: "#ffd60a" };
-  return { label: "Low",    color: "#ff453a" };
-}
-
-// ── Recommendation text ───────────────────────────────────────────────────
-function stopRecommendation(tier, pointCount) {
-  const { label: dl } = ADMIN_TIER[tier] || { label: "Low Demand" };
-  const conf = stopConfidence(pointCount).label;
-  if (dl === "High Demand"   && conf === "High")   return "Formalize as an official stop. Consider adding signage and passenger shelter.";
-  if (dl === "High Demand"   && conf === "Medium") return "High activity observed; consistent across multiple trips. Recommend formal stop placement.";
-  if (dl === "High Demand"   && conf === "Low")    return "High activity but inconsistent — recommend additional data collection before formalizing.";
-  if (dl === "Medium Demand" && conf === "High")   return "Monitor for formalization; demand is consistent but moderate.";
-  if (dl === "Medium Demand" && conf === "Medium") return "Moderate, consistent activity. Include in route planning review.";
-  if (dl === "Low Demand"    && conf === "High")   return "Low demand but consistently present. Keep on record for future review.";
-  return "Insufficient activity to recommend formal stop status at this time.";
-}
-
 // ── Mini map column ───────────────────────────────────────────────────────
-function MiniMap({ stops, color, direction, selfRef, otherRef, isSyncing, onSelectStop }) {
-  const [refStops, setRefStops] = useState([]);
-  useEffect(() => {
-    let cancelled = false;
-    getCanonicalStops(direction)
-      .then(r => { if (!cancelled) setRefStops(stopsForDirection(r.data, direction)); })
-      .catch(() => { if (!cancelled) setRefStops([]); });
-    return () => { cancelled = true; };
-  }, [direction]);
+function MiniMap({ stops, live, direction, refStops, selfRef, otherRef, isSyncing, onSelectStop }) {
   return (
-    <div style={{
-      flex: 1, borderRadius: 10, overflow: "hidden",
-      border: "1px solid rgba(255,255,255,0.09)",
-      minHeight: 240,
-    }}>
-      <MapContainer
-        center={MAP_CENTER} zoom={13}
-        zoomControl={false}
-        style={{ width: "100%", height: "100%" }}
-      >
+    <div className="szpp-map">
+      <MapContainer center={ROUTE_CENTER} zoom={12} zoomControl style={{ width: "100%", height: "100%" }}>
         <TileLayer attribution={TILE_ATTRIBUTION} url={TILE_URL} maxZoom={TILE_MAX_ZOOM} />
         <MapSyncer selfRef={selfRef} otherRef={otherRef} isSyncing={isSyncing} />
-
-        {/* Verified canonical stops of this direction — small violet dots,
-            the same style as the trip map, for alignment reference. */}
+        {/* The approved route line of this direction: what passengers see. */}
+        <Polyline positions={routeLine(direction)}
+          pathOptions={{ color: ROUTE_COLOR[direction], weight: 3, opacity: 0.6, interactive: false }} />
         {refStops.map(st => (
           <CircleMarker key={`stop-${st.canonical_stop_id}`} center={[st.latitude, st.longitude]} radius={3.5}
-            pathOptions={STOP_STYLE}
-          >
+            pathOptions={STOP_STYLE}>
             <Tooltip direction="top" sticky>
               <span style={{ fontSize: 11 }}><strong>{st.canonical_name}</strong> · verified stop</span>
             </Tooltip>
           </CircleMarker>
         ))}
-
-        {/* Published / pending cluster stops — demand-colored, clickable */}
         {stops.map((s, i) => {
           const la = sLat(s), lo = sLon(s);
           if (!la || !lo) return null;
-          const tier = ADMIN_TIER[s.demand_tier] || { label: "Low Demand", color };
           const hl = zoneLabel(s);
+          const color = live ? STATUS_COLOR.live : STATUS_COLOR[candidateStatus(s)];
           return (
             <CircleMarker key={`s-${i}`} center={[la, lo]} radius={7}
-              pathOptions={{ color: "#fff", fillColor: tier.color, fillOpacity: 0.88, weight: 1.5 }}
-              eventHandlers={{ click: () => onSelectStop?.(s) }}
-            >
-              <Tooltip direction="top" permanent={false}>
-                <strong>{hl.text}</strong> <span style={{ fontSize: 10.5, color: "#666" }}>· {markerKind(hl).type}</span><br />
-                <span style={{ color: tier.color, fontWeight: 700 }}>{tier.label}</span>
-                {s.peak_period && <> · {s.peak_period}</>}
-                {s.point_count != null && <><br />{s.point_count} activity pings</>}
+              pathOptions={{ color: "#fff", fillColor: color, fillOpacity: 0.9, weight: 1.5 }}
+              eventHandlers={{ click: () => onSelectStop?.(s) }}>
+              <Tooltip direction="top">
+                <strong>#{s.rank} {hl.text}</strong> <span style={{ fontSize: 10.5, color: "#666" }}>· {markerKind(hl).type}</span>
+                {s.trip_count != null && <><br />{s.trip_count} trips · {s.visit_count} visits</>}
+                {s.point_count != null && <><br />{s.point_count} stopped readings</>}
               </Tooltip>
             </CircleMarker>
           );
@@ -191,435 +115,292 @@ function MiniMap({ stops, color, direction, selfRef, otherRef, isSyncing, onSele
   );
 }
 
-// ── Review badge (timer / reviewed / not-yet) ─────────────────────────────
-function ReviewBadge({ reviewed, isActive, countdown }) {
-  if (reviewed) {
-    return (
-      <span style={{ marginLeft: 8, fontSize: 10, fontWeight: 800, color: "#30d158" }}>
-        ✓ Reviewed
-      </span>
-    );
-  }
-  if (isActive) {
-    return (
-      <span style={{ marginLeft: 8, fontSize: 10, fontWeight: 800, color: "#ffd60a" }}>
-        {countdown}s
-      </span>
-    );
-  }
+function Comparison({ cmp }) {
+  if (!cmp) return null;
+  const row = (z) => `#${z.rank} ${z.name ?? ""}`.trim();
   return (
-    <span style={{ marginLeft: 8, fontSize: 10, color: "rgba(255,255,255,0.35)" }}>
-      Not reviewed
-    </span>
+    <div className="szpp-section">
+      <h3 className="szpp-h3">Live vs proposed (matched within {cmp.match_m} m, closest first)</h3>
+      <ul className="szpp-list">
+        <li><strong>{cmp.retained.length}</strong> retained (moved ≤ {cmp.moved_threshold_m} m)</li>
+        <li><strong>{cmp.moved.length}</strong> moved
+          {cmp.moved.length > 0 && <>: {cmp.moved.map(m => `${row(m.proposed)} (${m.moved_m} m)`).join("; ")}</>}</li>
+        <li><strong>{cmp.new.length}</strong> new
+          {cmp.new.length > 0 && <>: {cmp.new.map(row).join("; ")}</>}</li>
+        <li><strong>{cmp.removed.length}</strong> removed
+          {cmp.removed.length > 0 && <>: {cmp.removed.map(row).join("; ")}</>}</li>
+      </ul>
+    </div>
+  );
+}
+
+function CandidateTable({ clusters, tripsUsed, onSelect }) {
+  if (!clusters.length) return null;
+  return (
+    <div className="szpp-section">
+      <h3 className="szpp-h3">Candidates ({clusters.length})</h3>
+      <div className="szpp-tablewrap">
+        <table className="szpp-table">
+          <thead>
+            <tr><th>#</th><th>Name</th><th>Basis</th><th>Trips</th><th>Visits</th><th>Off route</th><th>Checks</th></tr>
+          </thead>
+          <tbody>
+            {clusters.map(c => {
+              const hl = zoneLabel(c);
+              const st = candidateStatus(c);
+              return (
+                <tr key={c.rank} onClick={() => onSelect(c)} className={`szpp-row-${st}`}>
+                  <td>{c.rank}</td>
+                  <td>{hl.text}</td>
+                  <td>{markerKind(hl).type}{hl.detail ? ` · ${hl.detail}` : ""}</td>
+                  <td>{c.trip_count}/{tripsUsed}</td>
+                  <td>{c.visit_count}</td>
+                  <td>{c.offset_from_route_m} m</td>
+                  <td style={{ color: STATUS_COLOR[st] }}>
+                    {st === "ok" ? "OK" : [...(c.blocking || []), ...(c.warnings || [])].join("; ")}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }
 
 // ══════════════════════════════════════════════════════════════════════════
-//  Main component
-// ══════════════════════════════════════════════════════════════════════════
-export default function StopZonePublishPreview({
-  routeId = "MR-001",
-  onClose,
-  onSuccess,
-}) {
+export default function StopZonePublishPreview({ routeId = "MR-001", onClose, onSuccess }) {
   const [direction, setDirection] = useState("MALANDAY-RECTO");
+  const [data, setData] = useState(() => Object.fromEntries(DIRS.map(d => [d, { loading: true }])));
+  const [refStops, setRefStops] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [reload, setReload] = useState(0);
 
-  const [data, setData] = useState({
-    "MALANDAY-RECTO": { published: [], pending: [], loading: true, error: null },
-    "RECTO-MALANDAY": { published: [], pending: [], loading: true, error: null },
-  });
-
-  const [forwardReviewed, setForwardReviewed] = useState(false);
-  const [returnReviewed,  setReturnReviewed]  = useState(false);
-  const [countdown, setCountdown] = useState(3);
-
-  const [publishing,    setPublishing]    = useState(false);
-  const [toast,         setToast]         = useState(null);  // { msg, ok }
-  const [selectedStop,  setSelectedStop]  = useState(null);  // clicked stop detail
-
-  const leftRef   = useRef(null);
-  const rightRef  = useRef(null);
+  const leftRef = useRef(null);
+  const rightRef = useRef(null);
   const isSyncing = useRef(false);
-  const timerRef  = useRef(null);
+  const fileRef = useRef(null);
 
-  // ── Load both directions in parallel ────────────────────────────────────
   useEffect(() => {
-    ["MALANDAY-RECTO", "RECTO-MALANDAY"].forEach(dir => {
+    let cancelled = false;
+    DIRS.forEach(dir => {
       Promise.all([
-        getPublishedStops(routeId, dir).catch(() => ({ data: {} })),
-        getStopZonePreview(routeId, dir).catch(() => ({ data: {} })),
-      ]).then(([pubRes, pendRes]) => {
-        const pubData  = pubRes.data  || {};
-        const pendData = pendRes.data || {};
-        setData(prev => ({
-          ...prev,
-          [dir]: {
-            published: pubData.stop_zones ?? pubData.stops ?? [],
-            pending:   pendData.clusters  ?? pendData.stops ?? [],
-            loading:   false,
-            error:     null,
-          },
-        }));
+        getPublishedStops(routeId, dir).then(r => r.data).catch(() => null),
+        getStopZonePreview(routeId, dir).then(r => r.data),
+        getCanonicalStops(dir).then(r => stopsForDirection(r.data, dir)).catch(() => []),
+      ]).then(([pub, prev, stops]) => {
+        if (cancelled) return;
+        setRefStops(s => ({ ...s, [dir]: stops }));
+        setData(d => ({ ...d, [dir]: { loading: false, published: pub?.stop_zones ?? [], livePub: pub, preview: prev } }));
       }).catch(e => {
-        setData(prev => ({
-          ...prev,
-          [dir]: {
-            ...prev[dir],
-            loading: false,
-            error:   e.message || "Failed to load data",
-          },
-        }));
+        if (!cancelled) setData(d => ({ ...d, [dir]: { loading: false, error: e.response?.data?.detail || e.message || "Preview failed" } }));
       });
     });
-  }, [routeId]);
+    return () => { cancelled = true; };
+  }, [routeId, reload]);
 
-  // ── 3-second review timer per direction ──────────────────────────────────
-  useEffect(() => {
-    const alreadyDone = direction === "MALANDAY-RECTO" ? forwardReviewed : returnReviewed;
-    if (alreadyDone) return;
+  const say = (msg, ok) => { setToast({ msg, ok }); setTimeout(() => setToast(null), ok ? 6000 : 9000); };
 
-    if (timerRef.current) clearInterval(timerRef.current);
-    setCountdown(3);
-    let c = 3;
-
-    timerRef.current = setInterval(() => {
-      c -= 1;
-      setCountdown(c);
-      if (c <= 0) {
-        clearInterval(timerRef.current);
-        if (direction === "MALANDAY-RECTO") setForwardReviewed(true);
-        else setReturnReviewed(true);
-      }
-    }, 1000);
-
-    return () => clearInterval(timerRef.current);
-  }, [direction]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // ── Publish handler ──────────────────────────────────────────────────────
-  const handlePublish = useCallback(async (dirs) => {
-    setPublishing(true);
+  const publish = useCallback(async (dir) => {
+    const cur = data[dir];
+    const prev = cur?.preview;
+    if (!prev?.fingerprint || !prev.publishable) return;
+    setBusy(true);
     try {
-      await Promise.all(dirs.map(d => publishStopZones(routeId, d)));
-      const labels = dirs
-        .map(d => d === "MALANDAY-RECTO" ? "Forward" : "Return")
-        .join(" & ");
-      setToast({ msg: `✅ Published stop zones for ${labels}`, ok: true });
-      setTimeout(() => { onSuccess?.(); onClose(); }, 2200);
+      // 1. Rollback file of what is live, before anything changes.
+      let saved = "";
+      if (cur.published.length) {
+        let snap;
+        try {
+          snap = (await getStopZoneSnapshot(routeId, dir)).data;
+        } catch {
+          say("The live zones could not be saved as a rollback file, so nothing was published.", false);
+          return;
+        }
+        downloadJson(snap, snapshotFilename(routeId, dir, snap));
+        saved = `\n\nA rollback file of the ${snap.zone_count} live zones was downloaded. Keep it.`;
+      }
+      // 2. Confirm.
+      const c = prev.comparison;
+      const ok = window.confirm(
+        `Publish ${prev.clusters.length} stop zones for ${DIR_LABEL[dir]}?\n`
+        + `From all ${prev.eligibility.trips_eligible} eligible trips. `
+        + `Retained ${c.retained.length}, moved ${c.moved.length}, new ${c.new.length}, removed ${c.removed.length}.`
+        + saved);
+      if (!ok) return;
+      // 3. Publish exactly the reviewed preview.
+      const r = await publishStopZones(routeId, dir, prev.fingerprint);
+      say(`Published ${r.data.stop_zones} zones for ${DIR_LABEL[dir]} at ${r.data.published_at}.`, true);
+      onSuccess?.();
+      setReload(n => n + 1);
     } catch (e) {
-      setToast({
-        msg: `❌ ${e.response?.data?.detail || e.message || "Publish failed"}`,
-        ok: false,
-      });
-      setTimeout(() => setToast(null), 4500);
+      say(e.response?.data?.detail || e.message || "Publish failed", false);
     } finally {
-      setPublishing(false);
+      setBusy(false);
     }
-  }, [routeId, onClose, onSuccess]);
+  }, [data, routeId, onSuccess]);
 
-  // ── Derived ──────────────────────────────────────────────────────────────
-  const cur  = data[direction];
-  const diff = computeDiff(cur.published, cur.pending);
-  const removalPct = cur.published.length > 0
-    ? diff.removed.length / cur.published.length : 0;
-  const bigDrop = removalPct > 0.20 && cur.published.length > 0;
+  const restoreFromFile = useCallback(async (file) => {
+    if (!file) return;
+    let snap;
+    try {
+      snap = JSON.parse(await file.text());
+    } catch {
+      say("That file is not a stop-zone snapshot.", false);
+      return;
+    }
+    if (snap?.direction !== direction) {
+      say(`That snapshot is for ${snap?.direction || "another direction"}; switch to it first.`, false);
+      return;
+    }
+    const typed = window.prompt(
+      `Restore ${snap.zone_count} zones for ${DIR_LABEL[direction]} published ${snap.zones?.[0]?.published_at}?\n`
+      + `This replaces the zones live now. Type ${direction} to confirm.`);
+    if (typed?.trim() !== direction) return;
+    setBusy(true);
+    try {
+      const r = await restoreStopZones(routeId, direction, snap);
+      say(`Restored ${r.data.stop_zones} zones (published ${r.data.published_at}).`, true);
+      onSuccess?.();
+      setReload(n => n + 1);
+    } catch (e) {
+      say(e.response?.data?.detail || e.message || "Restore failed", false);
+    } finally {
+      setBusy(false);
+      if (fileRef.current) fileRef.current.value = "";
+    }
+  }, [direction, routeId, onSuccess]);
 
+  const cur = data[direction];
+  const prev = cur?.preview;
+  const clusters = prev?.clusters ?? [];
+  const tripsUsed = prev?.eligibility?.trips_with_usable_readings ?? 0;
   const handleBackdrop = e => { if (e.target === e.currentTarget) onClose(); };
 
   return createPortal(
     <div className="szpp-overlay" onClick={handleBackdrop}>
-      <div className="szpp-modal">
-
-        {/* ── Header ──────────────────────────────────────────────────── */}
+      <div className="szpp-modal" role="dialog" aria-modal="true" aria-labelledby="szpp-title">
         <div className="szpp-header">
           <div>
-            <h2 className="szpp-title">Stop Zone Publishing Preview</h2>
+            <h2 className="szpp-title" id="szpp-title">Publish stop zones to the passenger map</h2>
             <p className="szpp-subtitle">
-              Compare newly-detected clusters with what is currently live
-              before pushing to the passenger map.
+              Stop zones are where recorded jeepneys stopped (GPS dwell), not counted boardings.
+              Review one direction, then publish that direction.
             </p>
           </div>
-          <button className="szpp-close-btn" onClick={onClose}>✕</button>
+          <button className="szpp-close-btn" onClick={onClose} aria-label="Close">✕</button>
         </div>
 
-        {/* ── Direction toggle ─────────────────────────────────────────── */}
-        <div className="szpp-dir-row">
-          {[
-            { val: "MALANDAY-RECTO", label: "Forward" },
-            { val: "RECTO-MALANDAY", label: "Return"  },
-          ].map(({ val, label }) => {
-            const isActive  = direction === val;
-            const reviewed  = val === "MALANDAY-RECTO" ? forwardReviewed : returnReviewed;
-            return (
-              <button
-                key={val}
-                className={`szpp-dir-btn ${isActive ? "active" : ""}`}
-                onClick={() => setDirection(val)}
-              >
-                {label}
-                <ReviewBadge
-                  reviewed={reviewed}
-                  isActive={isActive && !reviewed}
-                  countdown={countdown}
-                />
-              </button>
-            );
-          })}
-          <span style={{ marginLeft: "auto", fontSize: 11, color: "rgba(255,255,255,0.30)" }}>
-            Review each direction for 3 s to unlock publish
-          </span>
-        </div>
-
-        {/* ── Point-type legend ───────────────────────────────────────── */}
-        <div style={{
-          display: "flex", gap: 16, alignItems: "center", flexWrap: "wrap",
-          padding: "5px 12px", background: "rgba(0,0,0,0.25)",
-          borderBottom: "1px solid rgba(255,255,255,0.06)", fontSize: 11,
-          color: "rgba(255,255,255,0.50)",
-        }}>
-          {[
-            { color: "#8e8e93", label: "Ground Truth (70 stops)",          fill: true },
-            { color: "#ff453a", label: "High Demand Stop",                 fill: true },
-            { color: "#ffd60a", label: "Medium Demand Stop",               fill: true },
-            { color: "#30d158", label: "Low Demand Stop",                  fill: true },
-            { color: "#ffd60a", label: "Suggested Zone (pending review)",  fill: false },
-          ].map(({ color, label, fill }) => (
-            <span key={label} style={{ display: "flex", alignItems: "center", gap: 5 }}>
-              <span style={{
-                width: 9, height: 9, borderRadius: "50%", flexShrink: 0,
-                background: fill ? color : "transparent",
-                border: `1.5px solid ${color}`,
-                display: "inline-block",
-              }} />
-              {label}
-            </span>
+        <div className="szpp-dir-row" role="tablist">
+          {DIRS.map(val => (
+            <button key={val} role="tab" aria-selected={direction === val}
+              className={`szpp-dir-btn ${direction === val ? "active" : ""}`}
+              onClick={() => { setDirection(val); setSelected(null); }}>
+              {DIR_LABEL[val]}
+            </button>
           ))}
-          <span style={{ marginLeft: "auto", color: "rgba(255,255,255,0.25)" }}>
-            Raw GPS not shown
-          </span>
         </div>
 
-        {/* ── Two-column map view ──────────────────────────────────────── */}
-        {cur.loading ? (
-          <div className="szpp-loading">
-            <div className="szpp-spinner" />
-            <span>Loading stop data…</span>
-          </div>
-        ) : cur.error ? (
-          <div className="szpp-error">⚠️ {cur.error}</div>
-        ) : (
-          <div className="szpp-columns">
+        <div className="szpp-body">
+          {cur.loading ? (
+            <div className="szpp-loading"><div className="szpp-spinner" /><span>Computing the preview…</span></div>
+          ) : cur.error ? (
+            <div className="szpp-error">The preview could not be computed: {String(cur.error)}</div>
+          ) : (
+            <>
+              <div className="szpp-section szpp-eligibility">
+                <strong>Eligibility:</strong> {prev.eligibility?.rule}{" "}
+                {prev.eligibility && <>({prev.eligibility.trips_eligible} trips eligible,{" "}
+                  {prev.eligibility.trips_with_usable_readings} with usable readings; {prev.eligibility.coverage}).</>}
+                <br />
+                <strong>Detection:</strong> DBSCAN {prev.settings?.eps_m} m / {prev.settings?.min_samples} readings,
+                speed {prev.settings?.speed}; {prev.settings?.candidates}. Route geometry v{prev.geometry_version}.
+                {prev.message && <><br />{prev.message}</>}
+              </div>
 
-            {/* Left: Currently Published (LIVE) */}
-            <div className="szpp-col">
-              <div className="szpp-col-head">
-                <span className="szpp-badge szpp-badge-live">LIVE</span>
-                <span className="szpp-col-title">Currently Published</span>
-                <span className="szpp-col-count">{cur.published.length} stops</span>
-              </div>
-              <div style={{ fontSize: 10, color: "rgba(255,255,255,0.35)", marginBottom: 6, paddingLeft: 2 }}>
-                {direction === "MALANDAY-RECTO" ? "Malanday → Recto corridor" : "Recto → Malanday corridor"}
-              </div>
-              <MiniMap
-                key={`${direction}-live`}
-                stops={cur.published}
-                color="#30d158"
-                direction={direction}
-                selfRef={leftRef}
-                otherRef={rightRef}
-                isSyncing={isSyncing}
-                onSelectStop={setSelectedStop}
-              />
-              <div className="szpp-col-footer">
-                {diff.removed.length > 0 && (
-                  <span style={{ color: "#ff453a" }}>
-                    −{diff.removed.length} will be removed
-                  </span>
-                )}
-                {diff.unchanged.length > 0 && (
-                  <span style={{ color: "rgba(255,255,255,0.35)" }}>
-                    {diff.unchanged.length} unchanged
-                  </span>
-                )}
-              </div>
-            </div>
-
-            {/* Centre: diff summary */}
-            <div className="szpp-diff-col">
-              <div className="szpp-diff-item szpp-diff-added">
-                <span className="szpp-diff-num">+{diff.added.length}</span>
-                <span>added</span>
-              </div>
-              <div className="szpp-diff-item szpp-diff-removed">
-                <span className="szpp-diff-num">−{diff.removed.length}</span>
-                <span>removed</span>
-              </div>
-              <div className="szpp-diff-item szpp-diff-same">
-                <span className="szpp-diff-num">{diff.unchanged.length}</span>
-                <span>same</span>
-              </div>
-            </div>
-
-            {/* Right: Newly Detected (PENDING) */}
-            <div className="szpp-col">
-              <div className="szpp-col-head">
-                <span className="szpp-badge szpp-badge-pending">PENDING</span>
-                <span className="szpp-col-title">Suggested Stop Zones</span>
-                <span className="szpp-col-count">{cur.pending.length} zones</span>
-              </div>
-              <div style={{ fontSize: 10, color: "rgba(255,255,255,0.35)", marginBottom: 6, paddingLeft: 2 }}>
-                {direction === "MALANDAY-RECTO" ? "Malanday → Recto corridor" : "Recto → Malanday corridor"}
-              </div>
-              <MiniMap
-                key={`${direction}-pending`}
-                stops={cur.pending}
-                color="#ffd60a"
-                direction={direction}
-                selfRef={rightRef}
-                otherRef={leftRef}
-                isSyncing={isSyncing}
-                onSelectStop={setSelectedStop}
-              />
-              <div className="szpp-col-footer">
-                {diff.added.length > 0 && (
-                  <span style={{ color: "#30d158" }}>
-                    +{diff.added.length} new zones
-                  </span>
-                )}
-                {cur.pending.length === 0 && (
-                  <span style={{ color: "rgba(255,255,255,0.35)" }}>
-                    No suggested zones yet
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* ── Warning banners ─────────────────────────────────────────── */}
-        {bigDrop && (
-          <div className="szpp-banner szpp-banner-warn">
-            ⚠️{" "}
-            <strong>
-              Large reduction: {diff.removed.length} of {cur.published.length} published stops
-              will be removed ({(removalPct * 100).toFixed(0)}%).
-            </strong>{" "}
-            Verify the new DBSCAN data is correct before publishing.
-          </div>
-        )}
-        {!cur.loading && cur.pending.length === 0 && !cur.error && (
-          <div className="szpp-banner szpp-banner-info">
-            ℹ️ No suggested stop zones detected for{" "}
-            <strong>
-              {direction === "MALANDAY-RECTO"
-                ? "Malanday → Recto"
-                : "Recto → Malanday"}
-            </strong>
-            . Ensure completed trips with GOOD GPS logs exist for this corridor.
-          </div>
-        )}
-
-        {/* ── Stop detail panel (appears when a marker is clicked) ─────── */}
-        {selectedStop && (() => {
-          const tier   = ADMIN_TIER[selectedStop.demand_tier] || { label: "Low Demand", color: "#8e9ab0" };
-          const conf   = stopConfidence(selectedStop.point_count ?? 0);
-          const rec    = stopRecommendation(selectedStop.demand_tier, selectedStop.point_count ?? 0);
-          return (
-            <div style={{
-              margin: "0 12px 12px", padding: "14px 16px",
-              background: "rgba(255,255,255,0.05)",
-              border: `1px solid ${tier.color}44`,
-              borderLeft: `3px solid ${tier.color}`,
-              borderRadius: 10, fontSize: 12, position: "relative",
-            }}>
-              <button
-                onClick={() => setSelectedStop(null)}
-                style={{ position: "absolute", top: 8, right: 10, background: "none", border: "none", color: "rgba(255,255,255,0.35)", cursor: "pointer", fontSize: 15, lineHeight: 1 }}
-              >x</button>
-              <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "flex-start" }}>
-                <div style={{ flex: "1 1 200px" }}>
-                  <div style={{ fontSize: 14, fontWeight: 800, color: "rgba(255,255,255,0.92)", marginBottom: 2 }}>
-                    {zoneLabel(selectedStop).text}
+              <div className="szpp-columns">
+                <div className="szpp-col">
+                  <div className="szpp-col-head">
+                    <span className="szpp-badge szpp-badge-live">LIVE</span>
+                    <span className="szpp-col-title">On the passenger map now</span>
+                    <span className="szpp-col-count">{cur.published.length} zones</span>
                   </div>
-                  <div style={{ fontSize: 11, color: "rgba(255,255,255,0.45)", marginBottom: 6 }}>
-                    {markerKind(zoneLabel(selectedStop)).type} · {zoneLabel(selectedStop).detail}
-                  </div>
-                  <div style={{ fontWeight: 700, color: tier.color, marginBottom: 4 }}>{tier.label}</div>
-                  <div style={{ color: "rgba(255,255,255,0.55)", marginBottom: 2 }}>
-                    Peak period: <strong style={{ color: "rgba(255,255,255,0.80)" }}>{selectedStop.peak_period || "—"}</strong>
-                  </div>
-                  <div style={{ color: "rgba(255,255,255,0.55)", marginBottom: 2 }}>
-                    Avg occupancy: <strong style={{ color: "rgba(255,255,255,0.80)" }}>{selectedStop.avg_occupancy != null ? `${selectedStop.avg_occupancy.toFixed(1)} pax` : "—"}</strong>
-                  </div>
-                  <div style={{ color: "rgba(255,255,255,0.55)", marginBottom: 2 }}>
-                    Load factor: <strong style={{ color: "rgba(255,255,255,0.80)" }}>{selectedStop.load_factor_pct != null ? `${selectedStop.load_factor_pct.toFixed(1)}%` : "—"}</strong>
-                  </div>
-                  <div style={{ color: "rgba(255,255,255,0.55)" }}>
-                    Activity pings: <strong style={{ color: "rgba(255,255,255,0.80)" }}>{selectedStop.point_count?.toLocaleString() ?? "—"}</strong>
-                  </div>
+                  {cur.livePub?.published_at && (
+                    <div className="szpp-col-note">Published {cur.livePub.published_at} from {cur.livePub.trips_analyzed} trips</div>
+                  )}
+                  <MiniMap stops={cur.published} live direction={direction} refStops={refStops[direction] || []}
+                    selfRef={leftRef} otherRef={rightRef} isSyncing={isSyncing} onSelectStop={setSelected} />
                 </div>
-                <div style={{ flex: "1 1 220px" }}>
-                  <div style={{ color: "rgba(255,255,255,0.40)", marginBottom: 4, fontSize: 10, textTransform: "uppercase", letterSpacing: "0.09em" }}>Confidence</div>
-                  <div style={{ color: conf.color, fontWeight: 700, marginBottom: 8 }}>{conf.label}</div>
-                  <div style={{ color: "rgba(255,255,255,0.40)", marginBottom: 4, fontSize: 10, textTransform: "uppercase", letterSpacing: "0.09em" }}>Recommendation</div>
-                  <div style={{ color: "rgba(255,255,255,0.70)", lineHeight: 1.5 }}>{rec}</div>
+                <div className="szpp-col">
+                  <div className="szpp-col-head">
+                    <span className="szpp-badge szpp-badge-pending">PROPOSED</span>
+                    <span className="szpp-col-title">Would be published</span>
+                    <span className="szpp-col-count">{clusters.length} zones</span>
+                  </div>
+                  <div className="szpp-col-note">
+                    <span style={{ color: STATUS_COLOR.ok }}>● checks pass</span>{" "}
+                    <span style={{ color: STATUS_COLOR.warn }}>● warning</span>{" "}
+                    <span style={{ color: STATUS_COLOR.block }}>● blocks publishing</span>
+                  </div>
+                  <MiniMap stops={clusters} direction={direction} refStops={refStops[direction] || []}
+                    selfRef={rightRef} otherRef={leftRef} isSyncing={isSyncing} onSelectStop={setSelected} />
                 </div>
               </div>
-            </div>
-          );
-        })()}
 
-        {/* ── Footer ──────────────────────────────────────────────────── */}
+              {prev.blocking_count > 0 && (
+                <div className="szpp-banner szpp-banner-warn" role="alert">
+                  {prev.blocking_count} candidate(s) fail a blocking check (off the approved route, or seen on one
+                  trip only). Publishing this direction is disabled; collect more trips or investigate. Coordinates
+                  are never edited by hand.
+                </div>
+              )}
+
+              <Comparison cmp={prev.comparison} />
+              <CandidateTable clusters={clusters} tripsUsed={tripsUsed} onSelect={setSelected} />
+              {prev.excluded?.length > 0 && (
+                <p className="szpp-col-note">
+                  Not candidates: {prev.excluded.length} slow-moving or moving cluster(s) (queues or traffic), never published.
+                </p>
+              )}
+
+              {selected && (
+                <div className="szpp-section szpp-detail">
+                  <button className="szpp-detail-close" onClick={() => setSelected(null)} aria-label="Close details">✕</button>
+                  <strong>#{selected.rank} {zoneLabel(selected).text}</strong>
+                  <div>{markerKind(zoneLabel(selected)).type} · {zoneLabel(selected).detail}</div>
+                  <div>Stopped readings: {selected.point_count}{selected.trip_count != null && <> · trips {selected.trip_count} · visits {selected.visit_count} · {selected.readings_per_visit} readings per visit</>}</div>
+                  {selected.offset_from_route_m != null && <div>Cluster centre {selected.offset_from_route_m} m from the approved line (snapped onto it)</div>}
+                  <div>Mean on board while stopped: {selected.avg_occupancy ?? "—"} · most stopping in: {selected.peak_period || "—"}</div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+
         <div className="szpp-footer">
-          <button
-            className="szpp-btn szpp-btn-cancel"
-            onClick={onClose}
-            disabled={publishing}
-          >
-            Cancel
-          </button>
-
+          <button className="szpp-btn szpp-btn-cancel" onClick={onClose} disabled={busy}>Close</button>
+          <label className="szpp-btn szpp-btn-cancel szpp-file">
+            Restore {DIR_LABEL[direction]} from file…
+            <input ref={fileRef} type="file" accept="application/json,.json" disabled={busy}
+              onChange={e => restoreFromFile(e.target.files?.[0])} />
+          </label>
           <div style={{ flex: 1 }} />
-
-          <button
-            className="szpp-btn szpp-btn-dir"
-            disabled={!forwardReviewed || publishing}
-            onClick={() => handlePublish(["MALANDAY-RECTO"])}
-            title={!forwardReviewed
-              ? "Switch to Forward and wait 3 s to review"
-              : "Publish Malanday → Recto stop zones"}
-          >
-            📤 Publish Forward
-          </button>
-
-          <button
-            className="szpp-btn szpp-btn-dir"
-            disabled={!returnReviewed || publishing}
-            onClick={() => handlePublish(["RECTO-MALANDAY"])}
-            title={!returnReviewed
-              ? "Switch to Return and wait 3 s to review"
-              : "Publish Recto → Malanday stop zones"}
-          >
-            📤 Publish Return
-          </button>
-
-          <button
-            className="szpp-btn szpp-btn-both"
-            disabled={!forwardReviewed || !returnReviewed || publishing}
-            onClick={() => handlePublish(["MALANDAY-RECTO", "RECTO-MALANDAY"])}
-          >
-            {publishing ? "Publishing…" : "📤 Publish Both"}
+          <button className="szpp-btn szpp-btn-both"
+            disabled={busy || cur.loading || !prev?.publishable || !prev?.fingerprint}
+            onClick={() => publish(direction)}
+            title={!prev?.publishable ? "Publishing is disabled until every candidate passes the checks" : ""}>
+            {busy ? "Working…" : `Publish ${DIR_LABEL[direction]}`}
           </button>
         </div>
-
       </div>
 
-      {/* ── Toast notification ───────────────────────────────────────────── */}
       {toast && (
-        <div className={`szpp-toast ${toast.ok ? "szpp-toast-ok" : "szpp-toast-err"}`}>
-          {toast.msg}
-        </div>
+        <div className={`szpp-toast ${toast.ok ? "szpp-toast-ok" : "szpp-toast-err"}`} role="status">{toast.msg}</div>
       )}
     </div>,
-    document.body
+    document.body,
   );
 }

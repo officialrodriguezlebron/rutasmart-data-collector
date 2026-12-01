@@ -349,3 +349,31 @@
   .szpp-footer { flex-wrap: wrap; }
   .szpp-btn { flex: 1; min-width: 120px; justify-content: center; }
 }
+
+/* ── Review body (scrolls), maps, comparison, candidate table ─────────────── */
+.szpp-body { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; }
+.szpp-body .szpp-columns { flex: none; gap: 16px; overflow: visible; }
+.szpp-map { height: 300px; border-radius: 10px; overflow: hidden; border: 1px solid rgba(255, 255, 255, 0.09); }
+.szpp-col-note { font-size: 11px; color: rgba(255, 255, 255, 0.6); padding: 0 2px; }
+.szpp-section { margin: 8px 24px; font-size: 12px; line-height: 1.55; color: rgba(255, 255, 255, 0.78); }
+.szpp-eligibility { padding: 10px 12px; background: rgba(255, 255, 255, 0.04); border-radius: 10px; }
+.szpp-h3 { margin: 6px 0; font-size: 13px; font-weight: 800; color: #fff; }
+.szpp-list { margin: 0; padding-left: 18px; }
+.szpp-tablewrap { overflow-x: auto; }
+.szpp-table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+.szpp-table th, .szpp-table td { text-align: left; padding: 5px 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.07); vertical-align: top; }
+.szpp-table th { color: rgba(255, 255, 255, 0.55); font-weight: 700; }
+.szpp-table tbody tr { cursor: pointer; }
+.szpp-table tbody tr:hover { background: rgba(255, 255, 255, 0.05); }
+.szpp-row-block td:first-child { box-shadow: inset 3px 0 0 #ff453a; }
+.szpp-row-warn td:first-child { box-shadow: inset 3px 0 0 #ffd60a; }
+.szpp-detail { position: relative; padding: 10px 12px; background: rgba(255, 255, 255, 0.05); border-radius: 10px; }
+.szpp-detail-close { position: absolute; top: 6px; right: 8px; min-width: 32px; min-height: 32px; background: none; border: none; color: rgba(255, 255, 255, 0.5); cursor: pointer; }
+.szpp-file { position: relative; overflow: hidden; }
+.szpp-file input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+.szpp-btn:focus-visible, .szpp-dir-btn:focus-visible, .szpp-close-btn:focus-visible { outline: 2px solid #42a5f5; outline-offset: 2px; }
+@media (max-width: 720px) {
+  .szpp-body .szpp-columns { flex-direction: column; padding: 12px; }
+  .szpp-map { height: 240px; }
+  .szpp-section { margin: 8px 12px; }
+}

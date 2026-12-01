@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url";
 import { freshnessOf, ageMs, agoText, escapeHtml, hasPosition } from "../pages/publicStatus.js";
 import { createDemoPath, validateLine, demoEnabled, DEMO_LABEL, DEMO_SPEED_MS } from "./demoJeep.js";
 import { createVisibilityPoller } from "./visibilityPoller.js";
-import { CORRIDOR, RETURN_CORRIDOR } from "../data/corridor.js";
+import { routeLine } from "../data/routeGeometry.js";
+const CORRIDOR = routeLine("MALANDAY-RECTO");
+const RETURN_CORRIDOR = routeLine("RECTO-MALANDAY");
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
 const code = (rel) => readFileSync(join(SRC, rel), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");

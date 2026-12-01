@@ -1,15 +1,18 @@
 /**
- * StopZoneMap — Passenger Boarding & Alighting Map
+ * StopZoneMap: where recorded jeepneys stop, for passengers.
  *
- * Phase 2: direction is passed as a prop — no guessing, no /path fetch.
+ * The zones are the published stop zones (GET /public/route/:id/stop-zones):
+ * places where the GPS of recorded trips shows vehicles dwelling. They are
+ * observed VEHICLE stops, not measured boardings, alightings or demand, and
+ * every label here says so. Each zone also says whether it is a verified stop
+ * (canonical_stop_match from the backend) or inferred from GPS only.
  *
- * direction prop → correct corridor selected immediately →
- * fetch stops from API with that direction → snap to corridor → draw.
- *
- * MALANDAY-RECTO uses CORRIDOR        (forward, 110 pts)
- * RECTO-MALANDAY uses RETURN_CORRIDOR (return,  156 pts)
+ * The line is the approved route geometry (data/routeGeometry.js) for the
+ * chosen direction; the published coordinates were snapped onto that same
+ * line by the backend, and the terminals are the line's own end points.
  */
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_OPTIONS } from "../config/basemap";
@@ -21,7 +24,9 @@ L.Icon.Default.mergeOptions({
   shadowUrl:     "https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png",
 });
 
-import { CORRIDOR, RETURN_CORRIDOR } from "../data/corridor";
+import { routeLine, ROUTE_CENTER } from "../data/routeGeometry";
+import { terminalsFor, getTier, stopBasis, peakLabel, OBSERVED_NOTE } from "./stopZoneLabels";
+import { nearestOnLine } from "../utils/geo";
 import { getPublicStopZones } from "../services/api";
 import { zoneDisplayName } from "../utils/adminFormatters";
 
@@ -33,78 +38,24 @@ const DIR_LABELS = {
   "RECTO-MALANDAY": "Recto → Malanday",
 };
 
-const TERMINALS = {
-  "MALANDAY-RECTO": [
-    [14.7190, 120.9575, "Malanday"],
-    [14.6035, 120.9830, "Recto LRT"],
-  ],
-  "RECTO-MALANDAY": [
-    [14.6036, 120.9829, "Recto LRT"],
-    [14.7202, 120.9582, "Malanday"],
-  ],
-};
-
-// ── Haversine + nearest-point-on-segment map matching ────────────────────
-function haversine(lat1, lon1, lat2, lon2) {
-  const R = 6371000, p = Math.PI / 180;
-  const a = Math.sin((lat2-lat1)*p/2)**2
-    + Math.cos(lat1*p)*Math.cos(lat2*p)*Math.sin((lon2-lon1)*p/2)**2;
-  return 2 * R * Math.asin(Math.sqrt(a));
-}
-
-function snapToRoad(lat, lon, corridor) {
-  let bLat = lat, bLon = lon, bDist = Infinity;
-  for (let i = 0; i < corridor.length - 1; i++) {
-    const [ax, ay] = corridor[i], [bx, by] = corridor[i + 1];
-    const dx = bx - ax, dy = by - ay;
-    const t = dx === 0 && dy === 0 ? 0
-      : Math.max(0, Math.min(1, ((lat-ax)*dx + (lon-ay)*dy) / (dx*dx + dy*dy)));
-    const sLat = ax + t*dx, sLon = ay + t*dy;
-    const d = haversine(lat, lon, sLat, sLon);
-    if (d < bDist) { bDist = d; bLat = sLat; bLon = sLon; }
-  }
-  return { lat: bLat, lon: bLon };
-}
-
-// ── Stop tier ─────────────────────────────────────────────────────────────
-function getTier(rank, total) {
-  const pct = rank / total;
-  if (pct <= 0.15) return {
-    badge: "Crowded",
-    desc:  "Usually crowded — typical for this stop (based on past trips)",
-    color: "#30d158", r: 13,
-  };
-  if (pct <= 0.45) return {
-    badge: "Moderate",
-    desc:  "Moderately busy — typical for this stop (based on past trips)",
-    color: "#ffd60a", r: 9,
-  };
-  return {
-    badge: "Has Space",
-    desc:  "Usually has space — typical for this stop (based on past trips)",
-    color: "#8e9ab0", r: 6,
-  };
-}
-
-function peakLabel(p) {
-  return { "Morning Peak":"Busiest 6–9 AM","Afternoon Peak":"Busiest 4–7 PM",
-           "Midday":"Busiest midday","Off-Peak":"Busiest off-peak" }[p] || p;
-}
 
 // ── Full-screen map ───────────────────────────────────────────────────────
-function PassengerMap({ zones, direction, onClose }) {
+function PassengerMap({ zones, direction, meta, onClose }) {
   const mapEl  = useRef(null);
   const mapRef = useRef(null);
   const mksRef = useRef([]);
   const [sel,    setSel]    = useState(null);
   const [filter, setFilter] = useState("all");
 
-  // Pick corridor once — no async, no guessing
-  const corridor = direction === "RECTO-MALANDAY" ? RETURN_CORRIDOR : CORRIDOR;
+  // The approved line for this direction; published zones already lie on it
+  // (the backend snapped them to the same line), so this only guards drift.
+  const corridor = routeLine(direction);
   const total    = zones.length;
-
-  // Snap all stops synchronously to the correct corridor
-  const snapped = zones.map(z => ({ ...z, ...snapToRoad(z.lat, z.lon, corridor) }));
+  const snapped = zones.map(z => {
+    const { point } = nearestOnLine([z.lat, z.lon], corridor);
+    return { ...z, lat: point[0], lon: point[1], basis: stopBasis(z) };
+  });
+  const verifiedN = snapped.filter(z => z.basis.verified).length;
 
   useEffect(() => {
     document.body.style.overflow = "hidden";
@@ -115,26 +66,26 @@ function PassengerMap({ zones, direction, onClose }) {
   useEffect(() => {
     if (!mapEl.current || mapRef.current) return;
     const map = L.map(mapEl.current, {
-      center: [14.66, 120.975], zoom: 12,
+      center: ROUTE_CENTER, zoom: 12,
       scrollWheelZoom: true, zoomControl: true, attributionControl: true,
     });
     // Basemap comes from the shared config (see src/config/basemap.js).
     L.tileLayer(TILE_URL, { ...TILE_OPTIONS }).addTo(map);
 
-    // Road line from the clean corridor — no GPS track, no async
+    // The approved route line for this direction (no GPS track, no async)
     L.polyline(corridor, {
       color:"#42a5f5", weight:3, opacity:0.65,
       lineJoin:"round", lineCap:"round",
     }).addTo(map);
 
     // Terminal labels
-    (TERMINALS[direction] || TERMINALS["MALANDAY-RECTO"]).forEach(([la, lo, lbl]) =>
+    terminalsFor(direction).forEach(([la, lo, lbl]) =>
       L.marker([la, lo], { icon: L.divIcon({
         html: `<div style="background:rgba(5,15,30,.92);border:2px solid #42a5f5;
           border-radius:8px;padding:4px 10px;font-family:'DM Sans',sans-serif;
           font-size:11px;font-weight:700;color:#fff;white-space:nowrap;
           box-shadow:0 2px 8px rgba(0,0,0,.5)">${lbl}</div>`,
-        className:"", iconAnchor:[40,14],
+        className:"", iconSize:null, iconAnchor:[40,42],   // sized by its text; sits above the end point so the stop there stays visible
       })}).addTo(map)
     );
 
@@ -161,7 +112,6 @@ function PassengerMap({ zones, direction, onClose }) {
     visible.forEach(zone => {
       const tier  = getTier(zone.rank, total);
       const isSel = sel === zone.cluster_id;
-      const isTop = zone.rank === 1;
 
       if (isSel) mksRef.current.push(
         L.circleMarker([zone.lat, zone.lon], {
@@ -169,9 +119,11 @@ function PassengerMap({ zones, direction, onClose }) {
         }).addTo(map)
       );
 
+      // Solid ring: a verified stop. Dashed ring: inferred from GPS only.
       const ring = L.circleMarker([zone.lat, zone.lon], {
         radius:tier.r+3, color:"#fff", fillColor:"transparent", fillOpacity:0,
-        weight:isSel?2.5:1.8, opacity:isSel?1:0.35,
+        weight:isSel?2.5:1.8, opacity:isSel?1:(zone.basis.verified ? 0.6 : 0.45),
+        dashArray: zone.basis.verified ? null : "3 3",
       }).addTo(map);
 
       const dot = L.circleMarker([zone.lat, zone.lon], {
@@ -182,14 +134,15 @@ function PassengerMap({ zones, direction, onClose }) {
       dot.bindTooltip(`
         <div style="font-family:'DM Sans',sans-serif;min-width:190px;line-height:1.6;padding:4px 2px">
           <div style="font-weight:800;font-size:13px;color:#111;margin-bottom:2px">
-            ${esc(zoneDisplayName(zone.name) || "Boarding stop")}
+            ${esc(zoneDisplayName(zone.name) || "Stop area")}
           </div>
           <div style="font-size:11px;color:#666;margin-bottom:3px">
-            ${tier.badge}${isTop?" · Busiest on route":""}
+            ${esc(tier.badge)}
           </div>
+          <div style="font-size:11px;color:#555;margin-bottom:3px">${esc(zone.basis.text)}</div>
           <div style="font-size:11px;color:#555;border-top:1px solid #eee;padding-top:5px;margin-top:3px">
-            ${tier.desc}<br/>
-            <span style="color:#1976d2;font-weight:600">${peakLabel(zone.peak_period)}</span>
+            ${esc(tier.desc)}<br/>
+            <span style="color:#1976d2;font-weight:600">${esc(peakLabel(zone.peak_period))}</span>
           </div>
         </div>
       `, { sticky:true, opacity:0.98, maxWidth:260, direction:"top" });
@@ -198,16 +151,6 @@ function PassengerMap({ zones, direction, onClose }) {
       dot.on("click", click); ring.on("click", click);
       mksRef.current.push(ring, dot);
 
-      if (isTop || tier.r >= 13) mksRef.current.push(
-        L.marker([zone.lat, zone.lon], {
-          icon: L.divIcon({
-            html: `<span style="font-size:${isTop?14:11}px;pointer-events:none;
-              text-shadow:0 1px 4px rgba(0,0,0,.8)">${isTop?"★":""}</span>`,
-            className:"", iconAnchor:[8,8],
-          }),
-          interactive:false, zIndexOffset:1000,
-        }).addTo(map)
-      );
     });
   }, [snapped, sel, filter, total]);
 
@@ -217,8 +160,10 @@ function PassengerMap({ zones, direction, onClose }) {
   const regN    = snapped.filter(z => z.rank/total <= 0.45).length;
   const isRet   = direction === "RECTO-MALANDAY";
 
-  return (
-    <div style={{ position:"fixed", inset:0, zIndex:9999, display:"flex",
+  // Portalled to <body>: a transformed ancestor would otherwise become the
+  // containing block of this fixed overlay and cut it short on phones.
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-label="Where jeepneys stop" style={{ position:"fixed", inset:0, zIndex:9999, display:"flex",
       flexDirection:"column", background:"#050f1e", fontFamily:"'DM Sans',sans-serif" }}>
 
       {/* Top bar */}
@@ -227,14 +172,16 @@ function PassengerMap({ zones, direction, onClose }) {
         borderBottom:"1px solid rgba(255,255,255,.10)",
         backdropFilter:"blur(20px)", flexShrink:0, zIndex:2 }}>
         <div>
-          <div style={{ fontWeight:800, fontSize:16, color:"#fff", letterSpacing:"-0.3px" }}>
-            Where to Board &amp; Alight
-          </div>
-          <div style={{ fontSize:11, color:"rgba(255,255,255,.42)", marginTop:2 }}>
-            {DIR_LABELS[direction]} · {freqN} high demand · {total} total · road-matched
+          <h2 style={{ margin:0, fontWeight:800, fontSize:16, color:"#fff", letterSpacing:"-0.3px" }}>
+            Where jeepneys stop
+          </h2>
+          <div style={{ fontSize:11, color:"rgba(255,255,255,.62)", marginTop:2 }}>
+            {DIR_LABELS[direction]} · {total} stop areas · {verifiedN} at verified stops
+            {meta?.trips ? ` · from ${meta.trips} recorded trips` : ""}
+            {meta?.publishedAt ? ` · published ${new Date(meta.publishedAt).toLocaleDateString()}` : ""}
           </div>
         </div>
-        <button onClick={onClose} style={{ background:"rgba(255,255,255,.10)",
+        <button onClick={onClose} aria-label="Close stop map" style={{ background:"rgba(255,255,255,.10)", minHeight:44,
           border:"1px solid rgba(255,255,255,.18)", borderRadius:99, color:"#fff",
           padding:"8px 18px", fontSize:13, fontWeight:700,
           cursor:"pointer", fontFamily:"inherit" }}>Close</button>
@@ -245,11 +192,11 @@ function PassengerMap({ zones, direction, onClose }) {
         background:"rgba(0,0,0,.45)", borderBottom:"1px solid rgba(255,255,255,.07)",
         flexShrink:0, zIndex:2, flexWrap:"wrap", alignItems:"center" }}>
         {[
-          { key:"all",      label:`All stops (${total})`,    color:"#42a5f5" },
-          { key:"frequent", label:`Crowded (${freqN})`,    color:"#30d158" },
-          { key:"regular",  label:`Moderate+ (${regN})`,   color:"#ffd60a" },
+          { key:"all",      label:`All stop areas (${total})`, color:"#42a5f5" },
+          { key:"frequent", label:`Major (${freqN})`,           color:"#30d158" },
+          { key:"regular",  label:`Regular+ (${regN})`,         color:"#ffd60a" },
         ].map(({ key, label, color }) => (
-          <button key={key} onClick={() => setFilter(key)} style={{
+          <button key={key} onClick={() => setFilter(key)} aria-pressed={filter===key} style={{ minHeight:44,
             padding:"6px 14px", borderRadius:99, border:"1.5px solid",
             borderColor: filter===key ? color : "rgba(255,255,255,.15)",
             background:  filter===key ? `${color}22` : "rgba(255,255,255,.06)",
@@ -264,7 +211,7 @@ function PassengerMap({ zones, direction, onClose }) {
           border: `1px solid ${isRet ? "#ffd60a44" : "#42a5f544"}`,
           color: isRet ? "#ffd60a" : "#42a5f5",
         }}>
-          {isRet ? "Return trip" : "Forward trip"}
+          {isRet ? "Going to Malanday" : "Going to Recto"}
         </span>
       </div>
 
@@ -277,17 +224,19 @@ function PassengerMap({ zones, direction, onClose }) {
           <div style={{ flex:1 }}>
             <div style={{ fontWeight:800, fontSize:15, color:"#fff", marginBottom:2 }}>
               {zoneDisplayName(selZone.name) || selTier.badge}
-              {selZone.rank===1 && <span style={{ color:"#ffd60a", marginLeft:8, fontSize:12 }}>Busiest on route</span>}
             </div>
             <div style={{ fontSize:12, color:`${selTier.color}cc`, fontWeight:700, marginBottom:4 }}>
               {selTier.badge}
+            </div>
+            <div style={{ fontSize:12, color:"rgba(255,255,255,.80)", marginBottom:4 }}>
+              {selZone.basis.text}
             </div>
             <div style={{ fontSize:12, color:"rgba(255,255,255,.60)", lineHeight:1.55 }}>
               {selTier.desc}<br/>
               <span style={{ color:"#42a5f5", fontWeight:600 }}>{peakLabel(selZone.peak_period)}</span>
             </div>
           </div>
-          <button onClick={() => setSel(null)} style={{ background:"rgba(255,255,255,.10)",
+          <button onClick={() => setSel(null)} aria-label="Close stop details" style={{ minWidth:44, minHeight:44, background:"rgba(255,255,255,.10)",
             border:"none", borderRadius:8, color:"rgba(255,255,255,.50)",
             padding:"6px 12px", cursor:"pointer", fontSize:14,
             fontFamily:"inherit", flexShrink:0 }}>✕</button>
@@ -301,7 +250,7 @@ function PassengerMap({ zones, direction, onClose }) {
       <div style={{ padding:"9px 16px", background:"rgba(0,0,0,.75)",
         borderTop:"1px solid rgba(255,255,255,.07)", display:"flex",
         gap:"14px", flexWrap:"wrap", alignItems:"center", flexShrink:0, zIndex:2 }}>
-        {[["#30d158","High demand (crowded)",13],["#ffd60a","Moderate demand",9],["#8e9ab0","Lower demand (has space)",6]]
+        {[["#30d158","Major stop area",13],["#ffd60a","Regular stop area",9],["#8e9ab0","Stop area",6]]
           .map(([c,l,r]) => (
             <span key={l} style={{ display:"flex", alignItems:"center", gap:6,
               fontSize:11, color:"rgba(255,255,255,.65)", fontWeight:600 }}>
@@ -310,11 +259,15 @@ function PassengerMap({ zones, direction, onClose }) {
               {l}
             </span>
           ))}
-        <span style={{ fontSize:10, color:"rgba(255,255,255,.25)", marginLeft:"auto" }}>
-          Road-matched to jeep corridor
+        <span style={{ fontSize:11, color:"rgba(255,255,255,.65)" }}>
+          Solid ring: verified stop · Dashed ring: inferred from GPS
+        </span>
+        <span style={{ fontSize:11, color:"rgba(255,255,255,.55)", marginLeft:"auto" }}>
+          {OBSERVED_NOTE}
         </span>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -330,17 +283,19 @@ export default function StopZoneMap({
   // direction shows "loading" (and no stale stops) until its own stops arrive,
   // without resetting state inside the effect.
   const key = `${routeId}|${direction}`;
-  const [result,  setResult]  = useState({ key: null, zones: [] });
+  const [result,  setResult]  = useState({ key: null, zones: [], meta: null });
   const [open,    setOpen]    = useState(false);
   const loading = result.key !== key;
   const zones   = loading ? [] : result.zones;
+  const meta    = loading ? null : result.meta;
 
   useEffect(() => {
     let dead = false;
     // Stops for THIS direction; cached per direction (services/api.js)
     getPublicStopZones(routeId, direction)
-      .then(d => { if (!dead) setResult({ key, zones: d.stop_zones || [] }); })
-      .catch(() => { if (!dead) setResult({ key, zones: [] }); });
+      .then(d => { if (!dead) setResult({ key, zones: d.stop_zones || [],
+        meta: { trips: d.total_trips_analyzed || 0, publishedAt: d.published_at || null } }); })
+      .catch(() => { if (!dead) setResult({ key, zones: [], meta: null }); });
     return () => { dead = true; };
   }, [routeId, direction, key]); // re-fetch when direction changes
 
@@ -352,7 +307,7 @@ export default function StopZoneMap({
       <span style={{ width:13, height:13, border:"2px solid rgba(255,255,255,.12)",
         borderTopColor:"rgba(255,255,255,.55)", borderRadius:"50%",
         animation:"szm-s .8s linear infinite", display:"inline-block", flexShrink:0 }}/>
-      Finding boarding stops…
+      Finding stop areas…
       <style>{`@keyframes szm-s{to{transform:rotate(360deg)}}`}</style>
     </div>
   );
@@ -389,11 +344,11 @@ export default function StopZoneMap({
         </span>
         <span>
           <span style={{ display:"block", fontSize:15, fontWeight:800, letterSpacing:"-0.3px" }}>
-            Where to Board &amp; Alight
+            Where jeepneys stop
           </span>
           <span style={{ display:"block", fontSize:11,
-            color:"rgba(255,255,255,.50)", fontWeight:500, marginTop:2 }}>
-            {DIR_LABELS[direction]} · {freqN} high demand · {zones.length} stops
+            color:"rgba(255,255,255,.62)", fontWeight:500, marginTop:2 }}>
+            {DIR_LABELS[direction]} · {zones.length} stop areas · {freqN} major
           </span>
         </span>
       </span>
@@ -409,6 +364,7 @@ export default function StopZoneMap({
       <PassengerMap
         zones={zones}
         direction={direction}
+        meta={meta}
         onClose={() => setOpen(false)}
       />
     )}

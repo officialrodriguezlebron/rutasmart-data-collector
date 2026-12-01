@@ -363,7 +363,7 @@ test("public stop map: a direction change shows loading and no stale stops until
   assert.match(src, /const key = `\$\{routeId\}\|\$\{direction\}`;/);
   assert.match(src, /const loading = result\.key !== key;/);
   assert.match(src, /const zones {3}= loading \? \[\] : result\.zones;/);
-  assert.match(src, /\.catch\(\(\) => \{ if \(!dead\) setResult\(\{ key, zones: \[\] \}\); \}\)/);   // error: empty, not stuck loading
+  assert.match(src, /\.catch\(\(\) => \{ if \(!dead\) setResult\(\{ key, zones: \[\], meta: null \}\); \}\)/);   // error: empty, not stuck loading
   assert.doesNotMatch(src, /setLoading\(|setZones\(/);
 });
 

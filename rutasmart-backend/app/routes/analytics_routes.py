@@ -31,9 +31,10 @@ from app.rate_limit import (  # one shared instance; see app/rate_limit.py
 )
 from app.analytics_cache import cached_analytics, merged_version, trip_version
 
-# Malanday-Recto corridor bounding box (±0.05 degree buffer around corridor)
-CORRIDOR_LAT_MIN, CORRIDOR_LAT_MAX =  14.55,  14.75
-CORRIDOR_LON_MIN, CORRIDOR_LON_MAX = 120.95, 121.05
+# GPS acceptance envelope around the route (app/analytics/route_geometry.py).
+from app.analytics.route_geometry import ENVELOPE_LAT, ENVELOPE_LON  # noqa: E402
+CORRIDOR_LAT_MIN, CORRIDOR_LAT_MAX = ENVELOPE_LAT
+CORRIDOR_LON_MIN, CORRIDOR_LON_MAX = ENVELOPE_LON
 from app.analytics.algorithms import (
     GPSPoint,
     run_dbscan,

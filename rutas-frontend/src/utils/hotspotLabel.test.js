@@ -97,7 +97,7 @@ test("a legacy 'Demand hotspot at …' name from an older backend is shown as a 
 });
 
 test("every published-name display relabels legacy names", () => {
-  assert.match(read("pages/StopZoneMap.jsx"), /esc\(zoneDisplayName\(zone\.name\) \|\| "Boarding stop"\)/);   // public tooltip
+  assert.match(read("pages/StopZoneMap.jsx"), /esc\(zoneDisplayName\(zone\.name\) \|\| "Stop area"\)/);   // public tooltip
   assert.match(read("pages/StopZoneMap.jsx"), /\{zoneDisplayName\(selZone\.name\) \|\| selTier\.badge\}/);   // public panel
   assert.match(read("pages/admin/AdminStopZones.jsx"), /\{zoneDisplayName\(z\.name\)\}/);                      // admin table
   assert.match(read("utils/adminFormatters.js"), /zoneDisplayName\(match\.display_name\.trim\(\)\)/);           // preview, maps

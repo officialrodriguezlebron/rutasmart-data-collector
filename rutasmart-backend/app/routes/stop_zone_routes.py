@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from sqlalchemy.orm import Session
 from sqlalchemy import func
 from datetime import datetime, timedelta
@@ -9,7 +9,8 @@ from app.models.trip import Trip, TripStatusEnum
 from app.models.gps_log import GPSLog, GPSQualityEnum
 from app.models.published_stop_zone import PublishedStopZone
 from app.analytics.algorithms import GPSPoint, run_dbscan
-from app.analytics.corridor import match_to_corridor, haversine_m
+from app.analytics.corridor import haversine_m
+from app.analytics import route_geometry, stop_publication as pub
 from app.analytics.cluster_evaluation import GROUND_TRUTH_STOPS
 from app.analytics.canonical_stop_match import (
     BAND_NAMED, BAND_NEAR, CANDIDATES as _CANDIDATES, name_hotspots as _name_hotspots,
@@ -196,7 +197,10 @@ def _completed_trips_version(db: Session, route_id: str, direction=None) -> tupl
 def _preview_version(db, route_id: str, direction: str, **_):
     if direction not in VALID_DIRECTIONS:
         return None                       # the endpoint rejects it
-    return _completed_trips_version(db, route_id, direction)
+    # The preview compares with what is live, so a publish or restore
+    # invalidates it as well as a new trip does.
+    return (_completed_trips_version(db, route_id, direction),
+            zones_version(db, route_id, direction))
 
 
 def _recommendations_version(db, route_id: str, direction: str, **_):
@@ -204,6 +208,67 @@ def _recommendations_version(db, route_id: str, direction: str, **_):
         return None
     return (_completed_trips_version(db, route_id, direction),
             zones_version(db, route_id, direction))
+
+
+# ── Shared: the publication candidates for one direction ──────────────────
+
+def _live_rows(db: Session, route_id: str, direction: str):
+    return (db.query(PublishedStopZone)
+            .filter(PublishedStopZone.route_id == route_id,
+                    PublishedStopZone.direction == direction)
+            .order_by(PublishedStopZone.rank)
+            .all())
+
+
+def _live_brief(db: Session, route_id: str, direction: str) -> list:
+    rows = _live_rows(db, route_id, direction)
+    labels = _canonical_zone_labels([(float(z.lat), float(z.lon)) for z in rows], direction)
+    return [{"rank": z.rank, "lat": z.lat, "lon": z.lon, "point_count": z.point_count,
+             "name": m["display_name"]} for z, m in zip(rows, labels)]
+
+
+def _candidates(route_id: str, direction: str, db: Session) -> dict:
+    """Everything preview shows and publish writes, computed once, the same way.
+
+    Eligible trips, detection settings and candidate checks are documented in
+    app/analytics/stop_publication.py. All eligible trips are used."""
+    trips = _get_completed_trips(route_id, db, direction=direction)
+    all_points, cap = _zone_points(trips, db) if trips else ([], 26)
+    trips_used = len({p.trip_id for p in all_points})
+    out = {"trips": trips, "points": all_points, "zones": [], "excluded": [],
+           "eligibility": pub.eligibility(len(trips), trips_used), "fingerprint": None}
+    if not all_points:
+        return out
+    result = run_dbscan(all_points, cap, eps_m=pub.EPS_M, min_samples=pub.MIN_SAMPLES)
+    cands, excluded = pub.split_candidates(result.get("clusters", []))
+    checks = pub.assess(cands, direction, trips_used)
+    labels = _canonical_zone_labels([(ch["snapped_lat"], ch["snapped_lon"]) for ch in checks], direction)
+    zones = []
+    for rank, (c, ch, m) in enumerate(zip(cands, checks, labels), start=1):
+        tier = getattr(c, "demand_tier", "Normal")
+        zones.append({
+            "rank": rank,
+            "cluster_id": int(c.cluster_id),
+            "name": m["display_name"],
+            "canonical_stop_match": m,
+            "lat": ch["snapped_lat"],
+            "lon": ch["snapped_lon"],
+            "point_count": int(c.point_count),
+            "demand_tier": tier,
+            "avg_occupancy": round(getattr(c, "avg_occupancy", 0), 1),
+            "peak_period": getattr(c, "peak_period", "—"),
+            "load_factor_pct": round(getattr(c, "load_factor_pct", 0), 1),
+            "color": TIER_COLOR.get(tier, "#1565c0"),
+            "cluster_type": getattr(c, "cluster_type", "TRUE_STOP"),
+            **{k: ch[k] for k in ("offset_from_route_m", "trip_count", "trip_share", "visit_count",
+                                  "readings_per_visit", "blocking", "warnings")},
+        })
+    out["zones"] = zones
+    out["excluded"] = [{"cluster_type": c.cluster_type, "point_count": int(c.point_count),
+                        "lat": round(c.centroid_lat, 7), "lon": round(c.centroid_lon, 7),
+                        "trip_count": len(c.trip_ids or [])} for c in excluded]
+    out["fingerprint"] = pub.fingerprint(direction, [t.trip_id for t in trips], len(all_points), zones)
+    return out
 
 
 # ── Admin: publish stop zones for a route + direction ──────────────────────
@@ -216,130 +281,123 @@ def publish_stop_zones(
     route_id: str,
     direction: str = Query("MALANDAY-RECTO",
                            description="MALANDAY-RECTO or RECTO-MALANDAY"),
+    expected_fingerprint: Optional[str] = Query(
+        None, description="fingerprint of the preview being approved (required)"),
     db: Session = Depends(get_db),
 ):
     """
-    Admin endpoint — runs DBSCAN across all completed trips for the given
-    direction, then atomically replaces published stop zones for that
-    route+direction combination only.
+    Publish the reviewed preview for ONE direction. ADMIN only.
 
-    Each direction is published independently so both can coexist in the DB.
-    Clusters with eps = 30 m, min_samples = 20 (the values _publish_stop_zones
-    passes to run_dbscan; an earlier docstring said 15 m / 10). Speed for the
-    stop/moving gate is computed within each trip (algorithms.velocities_by_
-    reading), so re-publishing after that change can change the zones;
-    publishing is only ever this explicit ADMIN request.
+    Recomputes the candidates exactly as the preview does (all eligible
+    trips; settings in app/analytics/stop_publication.py) and publishes only
+    when:
+      * expected_fingerprint is given (428 otherwise: preview first), and it
+        equals the recomputed fingerprint (409: the data changed since the
+        preview, so what would go live is not what was reviewed);
+      * no candidate has a blocking check (409 with the reasons).
+    Then it atomically replaces this route+direction's zones; the other
+    direction is untouched. The response carries the replaced publication as
+    a snapshot that POST .../stop-zones/restore accepts, for rollback.
 
-    ADMIN only. Publishing atomically replaces the stored stop zones for a
-    route+direction, so an unauthorised caller could overwrite published
-    research output.
-
-    Limited per signed-in user (HEAVY_ANALYTICS_RATE_LIMIT_PER_MINUTE) and
-    run under the shared analytics concurrency cap. The work itself is
-    _publish_stop_zones, unchanged.
+    A code deployment never publishes: this explicit request is the only way.
     """
-    return run_heavy(lambda: _publish_stop_zones(route_id, direction, db), db)
+    return run_heavy(lambda: _publish_stop_zones(route_id, direction, expected_fingerprint, db), db)
 
 
-def _publish_stop_zones(route_id: str, direction: str, db: Session):
+def _publish_stop_zones(route_id: str, direction: str, expected_fingerprint: Optional[str], db: Session):
     if direction not in VALID_DIRECTIONS:
         raise HTTPException(
             status_code=422,
             detail=f"direction must be one of: {', '.join(VALID_DIRECTIONS)}"
         )
+    dir_label = "Malanday → Recto" if direction == "MALANDAY-RECTO" else "Recto → Malanday"
 
-    trips = _get_completed_trips(route_id, db, direction=direction)
+    cand = _candidates(route_id, direction, db)
+    trips, all_points, zones = cand["trips"], cand["points"], cand["zones"]
     if not trips:
-        dir_label = "Malanday → Recto" if direction == "MALANDAY-RECTO" else "Recto → Malanday"
         raise HTTPException(
             status_code=404,
             detail=f"No completed {dir_label} trips found for route {route_id}. "
                    "Record and complete at least one trip in this direction before publishing."
         )
-
-    # Pool GPS logs from all trips in this direction (one query)
-    all_points, cap = _zone_points(trips, db)
-
     if not all_points:
         raise HTTPException(
             status_code=422,
             detail="Trips found but no GOOD or ACCEPTABLE GPS logs after quality filtering."
         )
-
-    # Run DBSCAN — velocity-gated so only dwell pings at stops are clustered.
-    # eps=30 m catches all pings within ±15 m of a stop centroid;
-    # min_samples=20 is satisfied by 8 trips × 35 dwell pings = 280 per zone.
-    result = run_dbscan(all_points, cap, eps_m=30.0, min_samples=20)
-    clusters = result.get("clusters", [])
-
-    if not clusters:
+    if not zones:
         raise HTTPException(
             status_code=422,
-            detail="DBSCAN found no clusters in the pooled GPS data. "
-                   "Try importing more trip data before publishing."
+            detail="No stop clusters (TRUE_STOP) were found in the pooled GPS data. "
+                   "Nothing was published."
+        )
+    if not expected_fingerprint:
+        raise HTTPException(
+            status_code=428,
+            detail="Run the preview for this direction and publish from it "
+                   "(expected_fingerprint is required)."
+        )
+    if expected_fingerprint != cand["fingerprint"]:
+        raise HTTPException(
+            status_code=409,
+            detail="The data changed since the preview (new or changed trips, or a "
+                   "different route geometry). Review the new preview before publishing."
+        )
+    blocked = [f"#{z['rank']} {z['name']}: " + "; ".join(z["blocking"]) for z in zones if z["blocking"]]
+    if blocked:
+        raise HTTPException(
+            status_code=409,
+            detail="Not published: some candidates fail the checks. " + " | ".join(blocked[:10])
         )
 
-    # Filter to TRUE_STOP only
-    stop_clusters = [
-        c for c in clusters
-        if getattr(c, "cluster_type", "TRUE_STOP") == "TRUE_STOP"
-    ]
-    if not stop_clusters:
-        stop_clusters = clusters
-
-    stop_clusters.sort(key=lambda c: c.point_count, reverse=True)
+    live = _live_rows(db, route_id, direction)
+    replaced = pub.snapshot_from_rows(route_id, direction, live) if live else None
 
     now = datetime.utcnow()
-
     # Atomic replace — delete only this direction's zones, keep the other
     db.query(PublishedStopZone).filter(
         PublishedStopZone.route_id == route_id,
         PublishedStopZone.direction == direction,
     ).delete()
-
-    for rank, c in enumerate(stop_clusters, start=1):
-        snapped_lat, snapped_lon, _ = match_to_corridor(
-            c.centroid_lat, c.centroid_lon, direction
-        )
-        tier  = getattr(c, "demand_tier", "Normal")
-        color = TIER_COLOR.get(tier, "#1565c0")
+    for z in zones:
         db.add(PublishedStopZone(
             route_id        = route_id,
             direction       = direction,
-            cluster_id      = int(c.cluster_id),
-            lat             = round(snapped_lat, 7),
-            lon             = round(snapped_lon, 7),
-            point_count     = int(c.point_count),
-            demand_tier     = tier,
-            avg_occupancy   = round(c.avg_occupancy, 1),
-            peak_period     = getattr(c, "peak_period", "—"),
-            load_factor_pct = round(getattr(c, "load_factor_pct", 0), 1),
-            color           = color,
-            rank            = int(rank),
+            cluster_id      = z["cluster_id"],
+            lat             = z["lat"],
+            lon             = z["lon"],
+            point_count     = z["point_count"],
+            demand_tier     = z["demand_tier"],
+            avg_occupancy   = z["avg_occupancy"],
+            peak_period     = z["peak_period"],
+            load_factor_pct = z["load_factor_pct"],
+            color           = z["color"],
+            rank            = z["rank"],
             published_at    = now,
             trips_analyzed  = len(trips),
             logs_analyzed   = len(all_points),
         ))
-
     db.commit()
 
-    dir_label = "Malanday → Recto" if direction == "MALANDAY-RECTO" else "Recto → Malanday"
     return {
         "published":      True,
         "route_id":       route_id,
         "direction":      direction,
-        "stop_zones":     len(stop_clusters),
+        "stop_zones":     len(zones),
         "trips_analyzed": len(trips),
         "logs_analyzed":  len(all_points),
         "published_at":   now.isoformat() + "Z",
+        "fingerprint":    cand["fingerprint"],
+        "eligibility":    cand["eligibility"],
+        "replaced_snapshot": replaced,
         "message": (
-            f"Published {len(stop_clusters)} stop zones for {dir_label} "
+            f"Published {len(zones)} stop zones for {dir_label} "
             f"from {len(trips)} trips ({len(all_points)} GPS logs)."
         ),
     }
 
 
-# ── Admin: dry-run preview — same DBSCAN pipeline, nothing saved ───────────
+# ── Admin: dry-run preview — same computation as publish, nothing saved ────
 
 @router.get("/admin/route/{route_id}/preview-stops", tags=["Admin"],
             dependencies=[Depends(require_role("ADMIN"))])
@@ -352,72 +410,108 @@ def preview_stop_zones(
     db: Session = Depends(get_db),
 ):
     """
-    Dry-run equivalent of publish-stops.
-    Runs the same DBSCAN pipeline but does NOT write to the database.
-    Returns the clusters that WOULD be published so the admin can review
-    before committing.
+    Dry run of publish-stops: the exact candidates publish would write, each
+    with its support (distinct trips, visits), distance from the approved
+    route line, verified-stop match and checks; the spatial comparison with
+    the live publication; the eligibility rule and settings; and the
+    fingerprint publish must be given. Nothing is written.
     """
     if direction not in VALID_DIRECTIONS:
         raise HTTPException(
             status_code=422,
             detail=f"direction must be one of: {', '.join(VALID_DIRECTIONS)}"
         )
-
-    trips = _get_completed_trips(route_id, db, direction=direction)
-    if not trips:
-        return {
-            "route_id":  route_id,
-            "direction": direction,
-            "clusters":  [],
-            "message":   "No completed trips found for this direction.",
-        }
-
-    all_points, cap = _zone_points(trips, db)      # one query
-
-    if not all_points:
-        return {
-            "route_id":  route_id,
-            "direction": direction,
-            "clusters":  [],
-            "message":   "No GOOD/ACCEPTABLE GPS logs found for this direction.",
-        }
-
-    result = run_dbscan(all_points, cap, eps_m=30.0, min_samples=20)
-    clusters = result.get("clusters", [])
-
-    stop_clusters = [
-        c for c in clusters
-        if getattr(c, "cluster_type", "TRUE_STOP") == "TRUE_STOP"
-    ]
-    if not stop_clusters:
-        stop_clusters = clusters
-
-    stop_clusters.sort(key=lambda c: c.point_count, reverse=True)
-    snaps = [match_to_corridor(c.centroid_lat, c.centroid_lon, direction) for c in stop_clusters]
-    labels = _canonical_zone_labels([(round(sn[0], 7), round(sn[1], 7)) for sn in snaps], direction)
-
-    return {
-        "route_id":       route_id,
-        "direction":      direction,
-        "trips_analyzed": len(trips),
-        "logs_analyzed":  len(all_points),
-        "clusters": [
-            {
-                "cluster_id":      int(c.cluster_id),
-                "name":            m["display_name"],
-                "canonical_stop_match": m,
-                "centroid_lat":    round(snap[0], 7),
-                "centroid_lon":    round(snap[1], 7),
-                "point_count":     int(c.point_count),
-                "demand_tier":     getattr(c, "demand_tier", "Normal"),
-                "avg_occupancy":   round(getattr(c, "avg_occupancy", 0), 1),
-                "peak_period":     getattr(c, "peak_period", "—"),
-                "load_factor_pct": round(getattr(c, "load_factor_pct", 0), 1),
-                "color":           TIER_COLOR.get(getattr(c, "demand_tier", "Normal"), "#1565c0"),
-            }
-            for c, snap, m in zip(stop_clusters, snaps, labels)
-        ],
+    cand = _candidates(route_id, direction, db)
+    live = _live_brief(db, route_id, direction)
+    base = {
+        "route_id":         route_id,
+        "direction":        direction,
+        "eligibility":      cand["eligibility"],
+        "settings":         pub.SETTINGS,
+        "geometry_version": route_geometry.VERSION,
+        "live_zone_count":  len(live),
     }
+    if not cand["trips"]:
+        return {**base, "clusters": [], "publishable": False,
+                "message": "No completed trips found for this direction."}
+    if not cand["points"]:
+        return {**base, "clusters": [], "publishable": False,
+                "message": "No GOOD/ACCEPTABLE GPS logs found for this direction."}
+
+    zones = cand["zones"]
+    blocking = sum(1 for z in zones if z["blocking"])
+    return {
+        **base,
+        "trips_analyzed": len(cand["trips"]),
+        "logs_analyzed":  len(cand["points"]),
+        "fingerprint":    cand["fingerprint"],
+        "publishable":    bool(zones) and blocking == 0,
+        "blocking_count": blocking,
+        "excluded":       cand["excluded"],
+        "comparison":     pub.compare(live, zones),
+        "clusters": [{**z, "centroid_lat": z["lat"], "centroid_lon": z["lon"]} for z in zones],
+    }
+
+
+# ── Admin: recoverable snapshot and restore of the live publication ────────
+
+@router.get("/admin/route/{route_id}/stop-zones/snapshot", tags=["Admin"],
+            dependencies=[Depends(require_role("ADMIN"))])
+def snapshot_stop_zones(
+    route_id: str,
+    direction: str = Query(...),
+    db: Session = Depends(get_db),
+):
+    """Every stored field of this direction's live zones, with a checksum.
+    Save it before publishing; POST .../stop-zones/restore puts it back."""
+    if direction not in VALID_DIRECTIONS:
+        raise HTTPException(status_code=422, detail="unknown direction")
+    rows = _live_rows(db, route_id, direction)
+    if not rows:
+        raise HTTPException(status_code=404, detail=f"No stop zones are published for {direction}.")
+    return pub.snapshot_from_rows(route_id, direction, rows)
+
+
+@router.post("/admin/route/{route_id}/stop-zones/restore", tags=["Admin"],
+             dependencies=[Depends(require_role("ADMIN"))])
+@limiter.limit(HEAVY_ANALYTICS_LIMIT, key_func=api_identity, exempt_when=api_limits_disabled)
+def restore_stop_zones(
+    request: Request,
+    route_id: str,
+    direction: str = Query(...),
+    body: dict = Body(...),
+    db: Session = Depends(get_db),
+):
+    """Roll one direction back to a saved snapshot. ADMIN only.
+
+    The body is {"confirm_direction": <direction>, "snapshot": <snapshot>}.
+    Only an unaltered snapshot of this route and direction whose zones lie on
+    the approved route line is accepted (stop_publication.validate_snapshot);
+    the zones are restored exactly, including their original publish time.
+    The other direction is untouched."""
+    if direction not in VALID_DIRECTIONS:
+        raise HTTPException(status_code=422, detail="unknown direction")
+    if body.get("confirm_direction") != direction:
+        raise HTTPException(status_code=409, detail="confirm_direction must repeat the direction")
+    try:
+        zones = pub.validate_snapshot(body.get("snapshot"), route_id, direction)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=f"Snapshot rejected: {e}")
+
+    live = _live_rows(db, route_id, direction)
+    replaced = pub.snapshot_from_rows(route_id, direction, live) if live else None
+    db.query(PublishedStopZone).filter(
+        PublishedStopZone.route_id == route_id,
+        PublishedStopZone.direction == direction,
+    ).delete()
+    for z in zones:
+        db.add(PublishedStopZone(route_id=route_id, direction=direction,
+                                 **{k: (pub.parse_ts(v) if k == "published_at" else v)
+                                    for k, v in z.items()}))
+    db.commit()
+    return {"restored": True, "route_id": route_id, "direction": direction,
+            "stop_zones": len(zones), "published_at": zones[0]["published_at"],
+            "replaced_snapshot": replaced}
 
 
 # ── Admin: view published stop zones (per direction) ───────────────────────
@@ -566,7 +660,11 @@ def get_public_stop_zones(
             }
             for z, m in zip(zones, labels)
         ],
-        "parameters": {"eps_m": 15.0, "min_samples": 10},
+        # The settings publish actually uses (this used to say 15 m / 10).
+        "parameters": {"eps_m": pub.EPS_M, "min_samples": pub.MIN_SAMPLES},
+        "basis": ("Observed vehicle stops: where recorded jeepneys' GPS shows them "
+                  "stationary. Not counted boardings, alightings or demand."),
+        "geometry_version": route_geometry.VERSION,
     }
 
 

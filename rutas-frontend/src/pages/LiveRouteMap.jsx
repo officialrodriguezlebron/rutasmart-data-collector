@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_OPTIONS } from "../config/basemap";
-import { CORRIDOR, RETURN_CORRIDOR } from "../data/corridor";
+import { routeLine, ROUTE_CENTER } from "../data/routeGeometry";
 import { DIR_LABEL, statusFor, hasPosition, agoText, escapeHtml } from "./publicStatus";
 import { DEMO_LABEL, DEMO_TICK_MS } from "../utils/demoJeep";
 import "./LiveRouteMap.css";
@@ -104,7 +104,7 @@ export default function LiveRouteMap({ jeepneys = [], direction = "all", height,
   useEffect(() => {
     if (!elRef.current || mapRef.current) return undefined;
     const map = L.map(elRef.current, {
-      center: [14.66, 120.975],
+      center: ROUTE_CENTER,
       zoom: 12,
       scrollWheelZoom: true,
       zoomControl: true,
@@ -131,7 +131,8 @@ export default function LiveRouteMap({ jeepneys = [], direction = "all", height,
     };
   }, []);
 
-  // ── Corridor line, redrawn only when the direction filter changes ──────
+  // ── Approved route line (data/routeGeometry.js), redrawn only when the
+  //    direction filter changes. The demo marker moves along these same lines.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -140,9 +141,9 @@ export default function LiveRouteMap({ jeepneys = [], direction = "all", height,
       corridorRef.current = null;
     }
     const paths =
-      direction === "MALANDAY-RECTO" ? [[CORRIDOR, "#42a5f5"]]
-        : direction === "RECTO-MALANDAY" ? [[RETURN_CORRIDOR, "#00b4d8"]]
-          : [[CORRIDOR, "#42a5f5"], [RETURN_CORRIDOR, "#00b4d8"]];
+      direction === "MALANDAY-RECTO" ? [[routeLine("MALANDAY-RECTO"), "#42a5f5"]]
+        : direction === "RECTO-MALANDAY" ? [[routeLine("RECTO-MALANDAY"), "#00b4d8"]]
+          : [[routeLine("MALANDAY-RECTO"), "#42a5f5"], [routeLine("RECTO-MALANDAY"), "#00b4d8"]];
     corridorRef.current = L.layerGroup(
       paths.map(([pts, color]) =>
         L.polyline(pts, { color, weight: 3, opacity: 0.5, lineJoin: "round", interactive: false })),

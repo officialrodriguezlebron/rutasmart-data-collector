@@ -338,9 +338,9 @@ export default function PublicDashboard() {
           </>
         )}
 
-        {/* ── Where you can board — the published stop zones ──────────── */}
+        {/* ── Where jeepneys stop: the published stop zones (observed vehicle stops) */}
         <div className="pd-stops">
-          <h2 className="pd-stops-title">Where you can board</h2>
+          <h2 className="pd-stops-title">Where jeepneys stop</h2>
           <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
             {[
               { key: "MALANDAY-RECTO", label: "Going to Recto" },
