@@ -11,7 +11,6 @@ import {
   parseScope, scopeToParams, resolveScope, legacyRedirect, fmtPct, describeScope,
   attentionItems, stopAreaFindings, stopAreaSentence, summaryCsvRows, eligibleIdsFor,
   manilaTime, TIME_WINDOWS, scopedPath, defaultRange, addDays, MAX_DAYS, peakWindow, requestErrorText, stopAreaLabel,
-  chunkRanges,
 } from "./serviceScope.js";
 import { capacityStatus } from "../components/admin/definitions.js";
 import { toCsv, csvCell } from "./csv.js";
@@ -317,7 +316,7 @@ test("pages show a stop-area error in place of the list, findings and CSV", () =
   }
   assert.equal((map.match(/\{a\.error \? \(/g) || []).length, 2);        // list and findings
   assert.match(map, /disabled=\{!a\.data\}/);                              // no CSV without stop areas
-  assert.match(map, /The time windows below are unaffected/);
+  assert.match(map, /The Time windows and Day by day tabs are unaffected/);
   const zones = code("pages/admin/AdminStopZones.jsx");
   assert.match(zones, /\{a\.error && <ErrorState title="Stop areas unavailable"/);
   assert.match(zones, /\{a\.data && \(/);                                  // tables only with data
@@ -372,15 +371,4 @@ test("backend health starts 'down' when no API URL is configured", () => {
   const src = code("hooks/useBackendHealth.js");
   assert.match(src, /useState\(API \? "checking" : "down"\)/);
   assert.match(src, /if \(!API\) return undefined;/);
-});
-
-test("chunkRanges covers a long span in pieces of at most MAX_DAYS, no gaps or overlap", () => {
-  assert.deepEqual(chunkRanges("2026-06-05", "2026-06-05"), [{ dateFrom: "2026-06-05", dateTo: "2026-06-05" }]);
-  const parts = chunkRanges("2026-01-01", "2026-12-01");
-  assert.equal(parts[0].dateFrom, "2026-01-01");
-  assert.equal(parts.at(-1).dateTo, "2026-12-01");
-  for (const p of parts) assert.ok(addDays(p.dateFrom, MAX_DAYS - 1) >= p.dateTo);
-  for (let i = 1; i < parts.length; i++) assert.equal(parts[i].dateFrom, addDays(parts[i - 1].dateTo, 1));
-  assert.deepEqual(chunkRanges("2026-06-10", "2026-06-01"), []);
-  assert.deepEqual(chunkRanges(null, "2026-06-01"), []);
 });

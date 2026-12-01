@@ -205,10 +205,15 @@ export const logGPSBatch = (logs) =>
  * direction: the one source for the inspector pages' route-wide figures.
  * Cached briefly per scope; Refresh forces.
  */
-const scopeQuery = ({ dateFrom, dateTo, direction = "ALL" }) => {
+/** allDays: every recorded service day; tripId: that one trip (dates ignored). */
+const scopeQuery = ({ dateFrom, dateTo, direction = "ALL", allDays = false, tripId = null }) => {
   const p = new URLSearchParams();
-  if (dateFrom) p.set("date_from", dateFrom);
-  if (dateTo) p.set("date_to", dateTo);
+  if (tripId) p.set("trip_id", tripId);
+  else if (allDays) p.set("all_days", "true");
+  else {
+    if (dateFrom) p.set("date_from", dateFrom);
+    if (dateTo) p.set("date_to", dateTo);
+  }
   p.set("direction", direction);
   return p.toString();
 };

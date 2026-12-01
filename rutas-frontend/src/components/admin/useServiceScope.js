@@ -102,8 +102,12 @@ export function useServiceScope({ allowAll = true, defaultDirection = "ALL", spa
  * shown as such, never as a partial ranking.
  */
 export function useStopAreas(scope, direction, token = 0) {
-  const ok = Boolean(scope?.dateFrom && scope?.dateTo) && direction !== "ALL";
-  const key = ok ? `${scope.dateFrom}|${scope.dateTo}|${direction}|${token}` : "";
+  // A scope is dates, every recorded day (allDays) or one trip (tripId).
+  const ok = Boolean(scope?.tripId || scope?.allDays || (scope?.dateFrom && scope?.dateTo))
+    && Boolean(direction) && direction !== "ALL";
+  const key = ok
+    ? `${scope.tripId ?? ""}|${scope.allDays ? "all" : ""}|${scope.dateFrom}|${scope.dateTo}|${direction}|${token}`
+    : "";
   const [res, setRes] = useState({ key: null, data: null, error: null });
   // A Refresh (token change) must bypass the one-minute client copy; the
   // server's cache is keyed on the trips' data, so it recomputes only if needed.
@@ -114,7 +118,9 @@ export function useStopAreas(scope, direction, token = 0) {
     let cancelled = false;
     const force = seenToken.current !== token;
     seenToken.current = token;
-    getStopAreas({ dateFrom: scope.dateFrom, dateTo: scope.dateTo, direction }, { force })
+    getStopAreas({
+      dateFrom: scope.dateFrom, dateTo: scope.dateTo, allDays: scope.allDays, tripId: scope.tripId, direction,
+    }, { force })
       .then((r) => { if (!cancelled) setRes({ key, data: r.data, error: null }); })
       .catch((e) => { if (!cancelled) setRes({ key, data: null, error: errorText(e, "stop areas") }); });
     return () => { cancelled = true; };

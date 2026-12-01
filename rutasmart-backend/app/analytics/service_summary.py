@@ -172,6 +172,38 @@ def validate_range(date_from: Optional[str], date_to: Optional[str]) -> Optional
     return None
 
 
+def plain_scope_args(trip_id, all_days):
+    """(trip_id or None, bool): parameter defaults are FastAPI Query objects
+    when an endpoint is called directly (tests, internal reuse)."""
+    return (trip_id if isinstance(trip_id, str) and trip_id else None), all_days is True
+
+
+def resolve_scope(db,date_from: Optional[str], date_to: Optional[str],
+                  all_days: bool = False, trip_id: Optional[str] = None):
+    """(date_from, date_to, error) for a request.
+
+    trip_id: that trip's own service day (the caller then keeps only that trip).
+    all_days: first to last recorded service day, without the MAX_DAYS bound;
+    the work stays bounded by trip count (stop areas refuse > MAX_TRIPS) and
+    the summary's readings are aggregated in SQL.
+    Otherwise both dates are required and validate_range applies."""
+    if trip_id or all_days:
+        from sqlalchemy import func
+        from app.models.trip import Trip
+        if trip_id:
+            t = db.query(Trip.start_time).filter(Trip.trip_id == trip_id).first()
+            if t is None or t[0] is None:
+                return None, None, "Unknown trip."
+            d = service_day(t[0])
+            return d, d, None
+        lo, hi = db.query(func.min(Trip.start_time), func.max(Trip.start_time)).one()
+        if lo is None:
+            d = service_day(datetime.utcnow())
+            return d, d, None
+        return service_day(lo), service_day(hi), None
+    return date_from, date_to, validate_range(date_from, date_to)
+
+
 def _pct(num: float, den: float) -> Optional[float]:
     return round(num / den * 100, 2) if den else None
 
@@ -256,7 +288,8 @@ def exclusion_reason(status: str, capacity: Optional[int], readings: int) -> Opt
 def summarize(trips: Sequence, groups_by_trip: Dict[str, List[Group]],
               direction: str = "ALL",
               date_from: Optional[str] = None, date_to: Optional[str] = None,
-              available_days: Optional[List[dict]] = None) -> dict:
+              available_days: Optional[List[dict]] = None,
+              all_days: bool = False, trip_id: Optional[str] = None) -> dict:
     """Build the summary for `trips` (already filtered to the date range and
     direction). `trips` items need trip_id, direction, jeep_code, status,
     start_time, end_time, official_capacity."""
@@ -341,6 +374,8 @@ def summarize(trips: Sequence, groups_by_trip: Dict[str, List[Group]],
             "timezone": TIMEZONE,
             "max_days": MAX_DAYS,
             "service_days": sorted(days),
+            "all_days": bool(all_days and not trip_id),
+            "trip_id": trip_id,
         },
         "eligibility": {
             "rule": RULE_TEXT,
@@ -375,17 +410,21 @@ def available_days(start_times: Iterable[Optional[datetime]]) -> List[dict]:
 
 # ── Database access (shared by the scoped endpoints) ─────────────────────────
 
-def scope_trips(db, date_from: str, date_to: str, direction: str):
-    """Trip rows whose Manila service day falls in the range (any status)."""
+def scope_trips(db, date_from: str, date_to: str, direction: str, trip_id: Optional[str] = None):
+    """Trip rows whose Manila service day falls in the range (any status);
+    only `trip_id` when given."""
     from app.models.trip import Trip
     start, end = day_bounds_utc(date_from, date_to)
     q = db.query(Trip).filter(Trip.start_time >= start, Trip.start_time < end)
     if direction != "ALL":
         q = q.filter(Trip.direction == direction)
+    if trip_id:
+        q = q.filter(Trip.trip_id == trip_id)
     return q.all()
 
 
-def scope_groups(db, date_from: str, date_to: str, direction: str) -> Dict[str, List[Group]]:
+def scope_groups(db, date_from: str, date_to: str, direction: str,
+                 trip_id: Optional[str] = None) -> Dict[str, List[Group]]:
     """Grouped reading statistics for the scope's trips: one SQL aggregation."""
     from sqlalchemy import case, extract, func
     from app.models.gps_log import GPSLog
@@ -401,6 +440,8 @@ def scope_groups(db, date_from: str, date_to: str, direction: str) -> Dict[str, 
          .filter(Trip.start_time >= start, Trip.start_time < end))
     if direction != "ALL":
         q = q.filter(Trip.direction == direction)
+    if trip_id:
+        q = q.filter(Trip.trip_id == trip_id)
     q = q.group_by(GPSLog.trip_id, hour, GPSLog.gps_quality_flag)
     out: Dict[str, List[Group]] = {}
     for tid, h, flag, n, s, mx, above, first, last in q.all():
@@ -410,12 +451,12 @@ def scope_groups(db, date_from: str, date_to: str, direction: str) -> Dict[str, 
     return out
 
 
-def eligible_trips(db, date_from: str, date_to: str, direction: str):
+def eligible_trips(db, date_from: str, date_to: str, direction: str, trip_id: Optional[str] = None):
     """(eligible Trip rows newest first, {trip_id: (readings, newest log id)})
     under the shared rule. The version tuple lets callers cache per trip."""
     from sqlalchemy import func
     from app.models.gps_log import GPSLog
-    trips = scope_trips(db, date_from, date_to, direction)
+    trips = scope_trips(db, date_from, date_to, direction, trip_id)
     if not trips:
         return [], {}
     stats = {tid: (int(n), int(mx or 0)) for tid, n, mx in

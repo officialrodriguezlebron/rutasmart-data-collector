@@ -62,20 +62,6 @@ export function defaultRange(latest, spanDays = 1) {
 }
 
 /**
- * Split [from, to] (inclusive) into consecutive ranges of at most `max` days,
- * so a span longer than the API's bound can be requested piece by piece.
- */
-export function chunkRanges(from, to, max = MAX_DAYS) {
-  if (!isDate(from) || !isDate(to) || from > to) return [];
-  const out = [];
-  for (let a = from; a <= to; a = addDays(a, max)) {
-    const b = addDays(a, max - 1);
-    out.push({ dateFrom: a, dateTo: b < to ? b : to });
-  }
-  return out;
-}
-
-/**
  * Read the scope from URL search params.
  *   ?date=YYYY-MM-DD            one service day
  *   ?from=YYYY-MM-DD&to=...     a range of service days (inclusive)

@@ -235,36 +235,43 @@ def get_service_summary(
     date_from: Optional[str] = Query(default=None, description="Manila service day YYYY-MM-DD (required)"),
     date_to: Optional[str] = Query(default=None, description="Manila service day YYYY-MM-DD, inclusive (required)"),
     direction: str = Query(default="ALL", pattern="^(ALL|MALANDAY-RECTO|RECTO-MALANDAY)$"),
+    all_days: bool = Query(default=False, description="Every recorded service day (dates ignored)"),
+    trip_id: Optional[str] = Query(default=None, max_length=128, description="Only this trip (dates ignored)"),
     db: Session = Depends(get_db),
 ) -> dict:
     """Trips, readings, time windows, daily comparison and per-trip data
-    quality for at most 92 Manila service days and one or both directions.
+    quality for at most 92 Manila service days (or every recorded day with
+    all_days, or one trip with trip_id) and one or both directions.
     ADMIN only (router dependency). Read-only. Readings are aggregated in SQL
-    (app/analytics/service_summary.py), so the work is bounded by the range."""
+    (app/analytics/service_summary.py)."""
     from app.analytics import service_summary as ss
 
-    err = ss.validate_range(date_from, date_to)
+    trip_id, all_days = ss.plain_scope_args(trip_id, all_days)
+    date_from, date_to, err = ss.resolve_scope(db, date_from, date_to, all_days, trip_id)
     if err:
-        raise HTTPException(status_code=400, detail=err)
+        raise HTTPException(status_code=404 if trip_id else 400, detail=err)
 
     completed_starts = [
         r[0] for r in db.query(Trip.start_time).filter(Trip.status == TripStatusEnum.COMPLETED).all()
     ]
-    trips = ss.scope_trips(db, date_from, date_to, direction)
-    groups = ss.scope_groups(db, date_from, date_to, direction) if trips else {}
+    trips = ss.scope_trips(db, date_from, date_to, direction, trip_id)
+    groups = ss.scope_groups(db, date_from, date_to, direction, trip_id) if trips else {}
     return ss.summarize(trips, groups, direction=direction, date_from=date_from, date_to=date_to,
-                        available_days=ss.available_days(completed_starts))
+                        available_days=ss.available_days(completed_starts),
+                        all_days=all_days, trip_id=trip_id)
 
 
 # ── Stop areas for a scope: every eligible trip (app/analytics/stop_areas.py) ─
-def _stop_area_version(db, date_from=None, date_to=None, direction=None, **_):
+def _stop_area_version(db, date_from=None, date_to=None, direction=None, all_days=False, trip_id=None, **_):
     """Cache version: the scope's eligible trips and their logs. None (no
     caching) for input the endpoint rejects."""
     from app.analytics import service_summary as ss
     from app.analytics_cache import trips_version
-    if ss.validate_range(date_from, date_to) or direction not in ss.DIRECTIONS:
+    trip_id, all_days = ss.plain_scope_args(trip_id, all_days)
+    date_from, date_to, err = ss.resolve_scope(db, date_from, date_to, all_days, trip_id)
+    if err or direction not in ss.DIRECTIONS:
         return None
-    trips, _ = ss.eligible_trips(db, date_from, date_to, direction)
+    trips, _ = ss.eligible_trips(db, date_from, date_to, direction, trip_id)
     return ("v1", trips_version(db, [t.trip_id for t in trips]))
 
 
@@ -279,10 +286,13 @@ def get_stop_areas(
     date_from: Optional[str] = Query(default=None, description="Manila service day YYYY-MM-DD (required)"),
     date_to: Optional[str] = Query(default=None, description="Manila service day YYYY-MM-DD, inclusive (required)"),
     direction: str = Query(..., pattern="^(MALANDAY-RECTO|RECTO-MALANDAY)$"),
+    all_days: bool = Query(default=False, description="Every recorded service day (dates ignored)"),
+    trip_id: Optional[str] = Query(default=None, max_length=128, description="Only this trip (dates ignored)"),
     db: Session = Depends(get_db),
 ) -> dict:
     """Stop areas and route heat for EVERY eligible trip of one direction in
-    at most 92 Manila service days (same eligibility as /service-summary).
+    at most 92 Manila service days, every recorded day (all_days) or one trip
+    (trip_id) (same eligibility as /service-summary).
     ADMIN only (router dependency). More than stop_areas.MAX_TRIPS eligible
     trips is refused with HTTP 413 and the counts; nothing is sampled.
     Heavy-request concurrency cap and per-scope cache via cached_analytics."""
@@ -290,10 +300,11 @@ def get_stop_areas(
     from app.analytics import stop_areas as sa
     from types import SimpleNamespace
 
-    err = ss.validate_range(date_from, date_to)
+    trip_id, all_days = ss.plain_scope_args(trip_id, all_days)
+    date_from, date_to, err = ss.resolve_scope(db, date_from, date_to, all_days, trip_id)
     if err:
-        raise HTTPException(status_code=400, detail=err)
-    trips, versions = ss.eligible_trips(db, date_from, date_to, direction)
+        raise HTTPException(status_code=404 if trip_id else 400, detail=err)
+    trips, versions = ss.eligible_trips(db, date_from, date_to, direction, trip_id)
     try:
         res = sa.compute(trips, versions, direction, lambda ids: _fetch_points_bulk(ids, db))
     except sa.ScopeTooLarge as e:
@@ -309,7 +320,8 @@ def get_stop_areas(
         pos = _rd.display_position(a["centroid_lat"], a["centroid_lon"], direction, _rd.HOTSPOT_SNAP_M)
         a["display_latitude"], a["display_longitude"], a["route_offset_m"] = pos if pos else (None, None, None)
     return {
-        "scope": {"date_from": date_from, "date_to": date_to, "direction": direction},
+        "scope": {"date_from": date_from, "date_to": date_to, "direction": direction,
+                  "all_days": bool(all_days and not trip_id), "trip_id": trip_id},
         "coverage": {"eligible_trips": len(trips), "trips_included": res["trips_included"],
                      "complete": res["trips_included"] == len(trips), "max_trips": sa.MAX_TRIPS},
         "method": sa.METHOD_TEXT,

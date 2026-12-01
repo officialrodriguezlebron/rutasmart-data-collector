@@ -1,15 +1,11 @@
-import { Fragment, useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useSearchParams } from "react-router-dom";
-import { deleteTrip, exportTrip, importTripCSV, getRawLogs, getServiceSummary } from "../../services/api";
+import { deleteTrip, exportTrip, importTripCSV, getRawLogs } from "../../services/api";
 import TripMap from "../TripMap";
+import { DIRECTION_LABEL, fmtDay, fmtPct, manilaTime, plural } from "../../utils/serviceScope";
 import {
-  DIRECTION_LABEL, fmtDay, fmtPct, manilaTime, plural, chunkRanges, TIMEZONE,
-  requestErrorText,
-} from "../../utils/serviceScope";
-import {
-  AdminPageHeader, EmptyState, ErrorState, SkeletonMetrics,
-  LoadValue, LoadFactorChart,
+  EmptyState, ErrorState, SkeletonMetrics, LoadValue, LoadFactorChart, useRefresh, useSummary,
 } from "../../components/admin";
 import "../AdminDashboard.css";
 
@@ -30,59 +26,12 @@ import "../AdminDashboard.css";
  * default scope of a route-wide page. ?trip=<id> opens a trip directly
  * (old /analytics?trip= links redirect here).
  *
- * The list is never filtered by day or direction: it holds every trip from
- * the first recorded service day to today, both directions. The API serves
- * at most 92 days per request, so longer spans are fetched in 92-day pieces
- * and merged. Search and the counted / GPS-quality filters narrow the table.
+ * The list is never filtered by day or direction: one all_days request
+ * returns every recorded trip, both directions. Search and the counted /
+ * GPS-quality filters narrow the list. One phone-width column of cards.
  */
 
 const PAGE_SIZE = 25;
-
-const manilaToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: TIMEZONE }).format(new Date());
-
-/** Every trip, both directions, first recorded service day to today. */
-function useAllTrips() {
-  const [token, setToken] = useState(0);
-  const forceRef = useRef(false);
-  const [state, setState] = useState({ token: null, data: null, error: null });
-
-  useEffect(() => {
-    let cancelled = false;
-    const force = forceRef.current;
-    forceRef.current = false;
-    (async () => {
-      const today = manilaToday();
-      const first = await getServiceSummary({ dateFrom: today, dateTo: today, direction: "ALL" }, { force });
-      const days = first.data.available_days ?? [];
-      const earliest = days.at(-1)?.date;
-      const latest = days[0]?.date;
-      const from = earliest && earliest < today ? earliest : today;
-      const to = latest && latest > today ? latest : today;
-      const byId = new Map();
-      let rule = first.data.eligibility?.rule;
-      for (const part of chunkRanges(from, to)) {
-        const r = await getServiceSummary({ ...part, direction: "ALL" }, { force });
-        rule = r.data.eligibility?.rule ?? rule;
-        for (const t of r.data.trips ?? []) byId.set(t.trip_id, t);
-      }
-      const trips = [...byId.values()].sort((a, b) =>
-        (b.start_time ?? "").localeCompare(a.start_time ?? "") || b.trip_id.localeCompare(a.trip_id));
-      return { trips, rule };
-    })()
-      .then((data) => { if (!cancelled) setState({ token, data, error: null }); })
-      .catch((e) => { if (!cancelled) setState({ token, data: null, error: requestErrorText(e, "the trips") }); });
-    return () => { cancelled = true; };
-  }, [token]);
-
-  const reload = useCallback(() => { forceRef.current = true; setToken((n) => n + 1); }, []);
-  const current = state.token === token;
-  return {
-    data: current ? state.data : null,
-    error: current ? state.error : null,
-    loading: !current,
-    reload,
-  };
-}
 
 const QUALITY_TAG = { Good: "rs-tag--ok", Fair: "rs-tag--warn", "Weak GPS": "rs-tag--bad" };
 
@@ -143,7 +92,8 @@ function TripDetail({ t, onMap, onExport, onDelete, busy }) {
 
 export default function AdminTrips() {
   const [params] = useSearchParams();
-  const { data: summary, error, loading, reload } = useAllTrips();
+  const [token, reload] = useRefresh();
+  const { data: summary, error, loading } = useSummary({ allDays: true, direction: "ALL" }, token);
 
   const [search, setSearch] = useState("");
   const [countedF, setCountedF] = useState("all");
@@ -227,42 +177,28 @@ export default function AdminTrips() {
   const tripDays = rows.map((t) => t.service_day).filter(Boolean).sort();
   const firstDay = tripDays[0];
   const lastDay = tripDays.at(-1);
-  const excludedText = Object.entries(
-    rows.reduce((acc, t) => (t.eligible ? acc : { ...acc, [t.exclusion_reason]: (acc[t.exclusion_reason] ?? 0) + 1 }), {}),
-  ).map(([k, n]) => `${n} ${k.toLowerCase()}`).join(", ");
 
   return (
     <>
-      <div className={`trips-page${dragging ? " is-dragging" : ""}`} {...dnd}>
-        <AdminPageHeader
-          title="Trips"
-          subtitle="Every trip behind the route figures, with its data quality. Open a trip to inspect its occupancy over time and its map."
-        />
+      <div className={`rs-app trips-page${dragging ? " is-dragging" : ""}`} {...dnd}>
+        <div className="rs-app-head">
+          <h1>Trips</h1>
+          <button type="button" className="rs-btn" onClick={reload} disabled={loading}>
+            {loading ? "Loading…" : "Refresh"}
+          </button>
+        </div>
 
-        <section className="rs-scope" aria-label="Trips shown">
-          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-            <p className="rs-scope-line" role="status" aria-live="polite" style={{ flex: 1 }}>
-              <strong>All recorded trips · both directions</strong>
-              {summary && (
-                <>
-                  {" · "}{plural(rows.length, "trip")} · {counted} counted
-                  {firstDay && ` · ${fmtDay(firstDay)} to ${fmtDay(lastDay)}`}
-                </>
-              )}
-            </p>
-            <button type="button" className="rs-btn" onClick={reload} disabled={loading}>
-              {loading ? "Loading…" : "Refresh"}
-            </button>
-          </div>
-          {summary?.rule && (
-            <p className="rs-scope-rule">
-              Counted: {summary.rule}
-              {excludedText && ` Not counted: ${excludedText}.`} Service day = Manila date the trip started; times are Manila time.
-            </p>
+        <p className="rs-app-line" role="status" aria-live="polite">
+          <strong>All recorded trips · both directions</strong>
+          {summary && (
+            <>
+              {" · "}{plural(rows.length, "trip")} · {counted} counted
+              {firstDay && ` · ${fmtDay(firstDay)} to ${fmtDay(lastDay)}`}
+            </>
           )}
-        </section>
+        </p>
 
-        {msg && <div className={`admin-msg ${msg.type}`} role="status" style={{ marginBottom: 14 }}>{msg.text}</div>}
+        {msg && <div className={`admin-msg ${msg.type}`} role="status" style={{ marginBottom: 12 }}>{msg.text}</div>}
         {summary && wanted && !rows.some((t) => t.trip_id === wanted) && (
           <div className="rs-provenance" role="note">
             <div className="rs-provenance-body">
@@ -274,101 +210,77 @@ export default function AdminTrips() {
         {loading && !error && <SkeletonMetrics count={3} />}
 
         {summary && (
-          <div className="rs-panel rs-panel--flush">
-            <div className="rs-controls" style={{ margin: 0, borderRadius: 0, border: 0, borderBottom: "1px solid var(--rs-border)" }}>
-              <div className="rs-field">
+          <>
+            <div className="rs-card">
+              <div className="rs-field" style={{ marginBottom: 8 }}>
                 <label className="rs-field-label" htmlFor="tr-q">Search</label>
                 <input id="tr-q" className="rs-select rs-searchbox" placeholder="Trip ID or vehicle code"
                   value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
               </div>
-              <div className="rs-field">
-                <label className="rs-field-label" htmlFor="tr-c">Counted in route figures</label>
-                <select id="tr-c" className="rs-select" value={countedF} onChange={(e) => { setCountedF(e.target.value); setPage(1); }}>
-                  <option value="all">All trips</option>
-                  <option value="yes">Counted</option>
-                  <option value="no">Not counted</option>
-                </select>
+              <div className="rs-row" style={{ flexWrap: "nowrap" }}>
+                <div className="rs-field">
+                  <label className="rs-field-label" htmlFor="tr-c">Counted</label>
+                  <select id="tr-c" className="rs-select" value={countedF} onChange={(e) => { setCountedF(e.target.value); setPage(1); }}>
+                    <option value="all">All trips</option>
+                    <option value="yes">Counted</option>
+                    <option value="no">Not counted</option>
+                  </select>
+                </div>
+                <div className="rs-field">
+                  <label className="rs-field-label" htmlFor="tr-g">GPS quality</label>
+                  <select id="tr-g" className="rs-select" value={qualityF} onChange={(e) => { setQualityF(e.target.value); setPage(1); }}>
+                    <option value="all">Any</option>
+                    <option value="Good">Good</option>
+                    <option value="Fair">Fair</option>
+                    <option value="Weak GPS">Weak GPS</option>
+                  </select>
+                </div>
               </div>
-              <div className="rs-field">
-                <label className="rs-field-label" htmlFor="tr-g">GPS quality</label>
-                <select id="tr-g" className="rs-select" value={qualityF} onChange={(e) => { setQualityF(e.target.value); setPage(1); }}>
-                  <option value="all">Any</option>
-                  <option value="Good">Good</option>
-                  <option value="Fair">Fair</option>
-                  <option value="Weak GPS">Weak GPS</option>
-                </select>
-              </div>
-              <span className="rs-muted" style={{ marginLeft: "auto", fontSize: 13 }}>
-                {plural(filtered.length, "trip")} shown · {counted} counted
-              </span>
             </div>
 
             {filtered.length === 0 ? (
-              <div style={{ padding: 16 }}>
-                <EmptyState
-                  title={rows.length ? "No trips match these filters" : "No recorded trips for this selection"}
-                  body={rows.length ? "Clear the search or filters." : "No trips have been recorded yet."}
-                />
-              </div>
+              <EmptyState
+                title={rows.length ? "No trips match these filters" : "No recorded trips yet"}
+                body={rows.length ? "Clear the search or filters." : "Trips appear after conductors record them."}
+              />
             ) : (
-              <div className="rs-tablewrap">
-                <table className="rs-table rs-table--readable">
-                  <caption className="rs-sr">Trips</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Service day</th>
-                      <th scope="col">Start (Manila)</th>
-                      <th scope="col">Direction</th>
-                      <th scope="col">Vehicle</th>
-                      <th scope="col" className="rs-num">Duration</th>
-                      <th scope="col" className="rs-num">Readings</th>
-                      <th scope="col">Mean load (% of seats)</th>
-                      <th scope="col">GPS quality</th>
-                      <th scope="col">Counted?</th>
-                      <th scope="col"><span className="rs-sr">Details</span></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {shown.map((t) => {
-                      const open = openId === t.trip_id;
-                      return (
-                        <Fragment key={t.trip_id}>
-                          <tr>
-                            <td data-label="Service day">{fmtDay(t.service_day)}</td>
-                            <td data-label="Start (Manila)">{manilaTime(t.start_time)}</td>
-                            <td data-label="Direction">{DIRECTION_LABEL[t.direction] ?? t.direction}</td>
-                            <td data-label="Vehicle">{t.vehicle || "—"}</td>
-                            <td data-label="Duration" className="rs-num">{t.duration_min != null ? `${Math.round(t.duration_min)} min` : "—"}</td>
-                            <td data-label="Readings" className="rs-num">{t.readings.toLocaleString()}</td>
-                            <td data-label="Mean load"><LoadValue pct={t.mean_load_factor_pct} /></td>
-                            <td data-label="GPS quality"><span className={`rs-tag ${QUALITY_TAG[t.quality_status] ?? ""}`}>{t.quality_status}</span></td>
-                            <td data-label="Counted?">{t.eligible ? "Yes" : <span className="rs-muted">No — {t.exclusion_reason}</span>}</td>
-                            <td>
-                              <button type="button" className="rs-rowbtn" aria-expanded={open}
-                                onClick={() => setOpenId(open ? null : t.trip_id)}>
-                                {open ? "Hide" : "Details"}
-                              </button>
-                            </td>
-                          </tr>
-                          {open && (
-                            <tr>
-                              <td colSpan={10} className="rs-cell-full" style={{ padding: 0 }}>
-                                <TripDetail
-                                  t={t}
-                                  busy={busy?.id === t.trip_id ? busy.what : null}
-                                  onMap={() => setMapTrip(t)}
-                                  onExport={() => handleExport(t)}
-                                  onDelete={() => handleDelete(t)}
-                                />
-                              </td>
-                            </tr>
-                          )}
-                        </Fragment>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <ul className="rs-list" aria-label="Trips">
+                {shown.map((t) => {
+                  const open = openId === t.trip_id;
+                  return (
+                    <li key={t.trip_id} className="rs-item">
+                      <div className="rs-item-top">
+                        <span style={{ fontWeight: 650, color: "var(--rs-text)" }}>
+                          {fmtDay(t.service_day)} · {manilaTime(t.start_time)}
+                        </span>
+                        <button type="button" className="rs-rowbtn" aria-expanded={open}
+                          onClick={() => setOpenId(open ? null : t.trip_id)}>
+                          {open ? "Hide" : "Details"}
+                        </button>
+                      </div>
+                      <p className="rs-item-meta">
+                        {DIRECTION_LABEL[t.direction] ?? t.direction} · {t.vehicle || "—"}
+                        {t.duration_min != null && ` · ${Math.round(t.duration_min)} min`}
+                        {` · ${t.readings.toLocaleString()} readings`}
+                      </p>
+                      <p className="rs-item-meta rs-row" style={{ gap: "4px 10px" }}>
+                        <LoadValue pct={t.mean_load_factor_pct} />
+                        <span className={`rs-tag ${QUALITY_TAG[t.quality_status] ?? ""}`}>{t.quality_status}</span>
+                        {t.eligible ? <span className="rs-muted">Counted</span> : <span className="rs-muted">Not counted — {t.exclusion_reason}</span>}
+                      </p>
+                      {open && (
+                        <TripDetail
+                          t={t}
+                          busy={busy?.id === t.trip_id ? busy.what : null}
+                          onMap={() => setMapTrip(t)}
+                          onExport={() => handleExport(t)}
+                          onDelete={() => handleDelete(t)}
+                        />
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
             )}
 
             {totalPages > 1 && (
@@ -378,14 +290,12 @@ export default function AdminTrips() {
                 <button type="button" className="trips-page-btn" onClick={() => setPage(Math.min(totalPages, curPage + 1))} disabled={curPage === totalPages}>Next ›</button>
               </div>
             )}
-          </div>
+          </>
         )}
 
-        <p className="rs-scope-rule" style={{ marginTop: 12 }}>
+        <p className="rs-card-note" style={{ marginTop: 12 }}>
           GPS quality: Good when at least 90% of readings were accurate to 50 m, Fair from 70%, otherwise Weak GPS.
-          Weak-GPS trips still count for occupancy (the passenger count does not depend on GPS), but their stop
-          locations are less certain. Load factor = occupancy ÷ recorded seats × 100, averaged over the trip's readings.
-          Drop a trip CSV anywhere on this page to import it.
+          Load = occupancy ÷ recorded seats, averaged over the trip. Drop a trip CSV anywhere on this page to import it.
         </p>
       </div>
 

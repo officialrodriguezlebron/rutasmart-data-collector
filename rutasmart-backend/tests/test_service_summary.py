@@ -222,6 +222,54 @@ def test_summary_sql_path_equals_python_path_and_filters_by_day_and_direction():
             assert e.value.status_code == 400
 
 
+def test_all_days_covers_every_recorded_day_beyond_the_92_day_bound():
+    sa.clear_cache()
+    with sqlite_db() as (db, _):
+        add_trip(db, "EARLY", datetime(2026, 1, 10, 1, 0))
+        add_trip(db, "LATE", datetime(2026, 11, 5, 1, 0))          # ~300 days later
+        add_trip(db, "BACK", datetime(2026, 6, 1, 1, 0), direction="RECTO-MALANDAY")
+        db.commit()
+        out = summary_fn()(request=None, date_from=None, date_to=None, direction="ALL", all_days=True, db=db)
+        assert sorted(out["eligible_trip_ids"]) == ["BACK", "EARLY", "LATE"]
+        assert (out["scope"]["date_from"], out["scope"]["date_to"], out["scope"]["all_days"]) == \
+            ("2026-01-10", "2026-11-05", True)
+        # Dates are ignored with all_days, even an invalid range.
+        same = summary_fn()(request=None, date_from="2026-12-01", date_to="2026-01-01", direction="ALL",
+                            all_days=True, db=db)
+        assert same["eligible_trip_ids"] == out["eligible_trip_ids"]
+        areas = stop_areas_fn()(request=None, date_from=None, date_to=None, direction="MALANDAY-RECTO",
+                                all_days=True, db=db)
+        assert areas["coverage"]["eligible_trips"] == 2 and areas["scope"]["all_days"] is True
+        # Without all_days the 92-day bound still applies.
+        with pytest.raises(HTTPException) as e:
+            summary_fn()(request=None, date_from="2026-01-10", date_to="2026-11-05", direction="ALL", db=db)
+        assert e.value.status_code == 400
+
+
+def test_trip_id_scopes_summary_and_stop_areas_to_that_one_trip():
+    sa.clear_cache()
+    with sqlite_db() as (db, _):
+        t0 = datetime(2026, 11, 5, 1, 0)
+        add_trip(db, "A", t0)
+        add_trip(db, "B", t0 + timedelta(hours=2))                   # same day, same direction
+        add_trip(db, "C", t0, direction="RECTO-MALANDAY")
+        db.commit()
+        out = summary_fn()(request=None, date_from=None, date_to=None, direction="ALL", trip_id="B", db=db)
+        assert out["eligible_trip_ids"] == ["B"] and [t["trip_id"] for t in out["trips"]] == ["B"]
+        assert out["scope"]["trip_id"] == "B" and out["scope"]["all_days"] is False
+        assert out["scope"]["service_days"] == ["2026-11-05"]
+        areas = stop_areas_fn()(request=None, date_from=None, date_to=None, direction="MALANDAY-RECTO",
+                                trip_id="B", db=db)
+        assert areas["coverage"]["eligible_trips"] == 1
+        assert all(a["trip_count"] == 1 for a in areas["areas"])
+        other_dir = stop_areas_fn()(request=None, date_from=None, date_to=None, direction="RECTO-MALANDAY",
+                                    trip_id="B", db=db)
+        assert other_dir["coverage"]["eligible_trips"] == 0
+        with pytest.raises(HTTPException) as e:
+            summary_fn()(request=None, date_from=None, date_to=None, direction="ALL", trip_id="NOPE", db=db)
+        assert e.value.status_code == 404
+
+
 # ── Stop areas: every eligible trip, deterministic, filtered ─────────────────
 def test_stop_areas_include_every_eligible_trip_beyond_fifty():
     sa.clear_cache()

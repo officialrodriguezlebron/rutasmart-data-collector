@@ -182,7 +182,7 @@ test("popups, zoom control, corridor path and fly-to are still wired", () => {
   assert.match(page, /<Popup className="admin-map-popup">/);
   assert.match(page, /zoomControl/);
   assert.match(page, /<Polyline positions=\{corridorPath\}/);
-  assert.match(page, /setFlyTarget\(\{ lat: c\.centroid_lat, lon: c\.centroid_lon/);
+  assert.match(page, /setFlyTarget\(\(prev\) => \(\{ lat: c\.centroid_lat, lon: c\.centroid_lon/);
 });
 
 // ── basemap ──────────────────────────────────────────────────────────────────
