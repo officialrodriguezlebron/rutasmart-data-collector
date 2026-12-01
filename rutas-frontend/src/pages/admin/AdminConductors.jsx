@@ -43,8 +43,8 @@ export default function AdminConductors() {
     }
   };
 
+  // Deactivated accounts stay in the database (audit record) but are not listed.
   const active = conductors.filter((c) => c.is_active !== false);
-  const removed = conductors.filter((c) => c.is_active === false);
 
   const create = async () => {
     if (!name || !empId || pin.length !== 6) {
@@ -110,18 +110,6 @@ export default function AdminConductors() {
               </div>
             )}
           </div>
-
-          {removed.length > 0 && (
-            <div className="admin-card">
-              <div className="admin-card-title">Access removed ({removed.length})</div>
-              <p style={{ fontSize: 12.5, color: "rgba(255,255,255,0.62)", margin: "0 0 10px" }}>
-                These accounts cannot sign in. Their trips and GPS readings are kept.
-              </p>
-              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13, color: "rgba(255,255,255,0.78)" }}>
-                {removed.map((c) => <li key={c.employee_id}>{c.employee_id} · jeep {c.jeep_code || "—"}</li>)}
-              </ul>
-            </div>
-          )}
 
           <div className="admin-card">
             <div className="admin-card-title">Create Conductor Account</div>
