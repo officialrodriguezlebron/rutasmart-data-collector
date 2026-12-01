@@ -65,15 +65,27 @@ export function useFitHeight(reserve = 48, min = 260) {
     const fit = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
-        const main = node.closest(".admin-main");
-        const scrolled = (main && main.scrollHeight > main.clientHeight ? main.scrollTop : 0) + window.scrollY;
-        const top = node.getBoundingClientRect().top + scrolled;
+        // Scroll offset of the nearest scrolling container (the admin main
+        // column, a full-screen overlay) or, failing that, the window.
+        let el = node.parentElement;
+        let scrolled = null;
+        while (el && scrolled == null) {
+          const oy = getComputedStyle(el).overflowY;
+          if (oy === "auto" || oy === "scroll") scrolled = el.scrollTop;
+          el = el.parentElement;
+        }
+        const top = node.getBoundingClientRect().top + (scrolled ?? window.scrollY);
         setHeight(Math.max(min, Math.round(window.innerHeight - top - reserve)));
       });
     };
     fit();
     window.addEventListener("resize", fit);
-    return () => { cancelAnimationFrame(frame); window.removeEventListener("resize", fit); };
+    // Content above the map can appear after it (a summary line, a banner):
+    // re-measure whenever the page column changes size.
+    const column = node.closest(".rs-app");
+    const ro = column && typeof ResizeObserver !== "undefined" ? new ResizeObserver(fit) : null;
+    ro?.observe(column);
+    return () => { cancelAnimationFrame(frame); window.removeEventListener("resize", fit); ro?.disconnect(); };
   }, [node, reserve, min]);
   return [setNode, height];
 }
