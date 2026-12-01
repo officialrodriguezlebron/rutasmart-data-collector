@@ -1,13 +1,15 @@
-import { Fragment, useState, useEffect, useMemo, useRef } from "react";
+import { Fragment, useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { createPortal } from "react-dom";
-import { deleteTrip, exportTrip, importTripCSV, getRawLogs } from "../../services/api";
+import { useSearchParams } from "react-router-dom";
+import { deleteTrip, exportTrip, importTripCSV, getRawLogs, getServiceSummary } from "../../services/api";
 import TripMap from "../TripMap";
 import {
-  DIRECTION_LABEL, fmtDay, fmtPct, manilaTime, plural, describeScope,
+  DIRECTION_LABEL, fmtDay, fmtPct, manilaTime, plural, chunkRanges, TIMEZONE,
+  requestErrorText,
 } from "../../utils/serviceScope";
 import {
   AdminPageHeader, EmptyState, ErrorState, SkeletonMetrics,
-  ScopeBar, useServiceScope, LoadValue, LoadFactorChart,
+  LoadValue, LoadFactorChart,
 } from "../../components/admin";
 import "../AdminDashboard.css";
 
@@ -26,12 +28,61 @@ import "../AdminDashboard.css";
  *
  * Single-trip analysis lives here (detail panel and Trip Map), never as the
  * default scope of a route-wide page. ?trip=<id> opens a trip directly
- * (old /analytics?trip= links redirect here); if it is outside the selected
- * days the page says so. With no dates in the URL the list covers the
- * 92 service days ending on the latest day with completed trips.
+ * (old /analytics?trip= links redirect here).
+ *
+ * The list is never filtered by day or direction: it holds every trip from
+ * the first recorded service day to today, both directions. The API serves
+ * at most 92 days per request, so longer spans are fetched in 92-day pieces
+ * and merged. Search and the counted / GPS-quality filters narrow the table.
  */
 
 const PAGE_SIZE = 25;
+
+const manilaToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: TIMEZONE }).format(new Date());
+
+/** Every trip, both directions, first recorded service day to today. */
+function useAllTrips() {
+  const [token, setToken] = useState(0);
+  const forceRef = useRef(false);
+  const [state, setState] = useState({ token: null, data: null, error: null });
+
+  useEffect(() => {
+    let cancelled = false;
+    const force = forceRef.current;
+    forceRef.current = false;
+    (async () => {
+      const today = manilaToday();
+      const first = await getServiceSummary({ dateFrom: today, dateTo: today, direction: "ALL" }, { force });
+      const days = first.data.available_days ?? [];
+      const earliest = days.at(-1)?.date;
+      const latest = days[0]?.date;
+      const from = earliest && earliest < today ? earliest : today;
+      const to = latest && latest > today ? latest : today;
+      const byId = new Map();
+      let rule = first.data.eligibility?.rule;
+      for (const part of chunkRanges(from, to)) {
+        const r = await getServiceSummary({ ...part, direction: "ALL" }, { force });
+        rule = r.data.eligibility?.rule ?? rule;
+        for (const t of r.data.trips ?? []) byId.set(t.trip_id, t);
+      }
+      const trips = [...byId.values()].sort((a, b) =>
+        (b.start_time ?? "").localeCompare(a.start_time ?? "") || b.trip_id.localeCompare(a.trip_id));
+      return { trips, rule };
+    })()
+      .then((data) => { if (!cancelled) setState({ token, data, error: null }); })
+      .catch((e) => { if (!cancelled) setState({ token, data: null, error: requestErrorText(e, "the trips") }); });
+    return () => { cancelled = true; };
+  }, [token]);
+
+  const reload = useCallback(() => { forceRef.current = true; setToken((n) => n + 1); }, []);
+  const current = state.token === token;
+  return {
+    data: current ? state.data : null,
+    error: current ? state.error : null,
+    loading: !current,
+    reload,
+  };
+}
 
 const QUALITY_TAG = { Good: "rs-tag--ok", Fair: "rs-tag--warn", "Weak GPS": "rs-tag--bad" };
 
@@ -91,8 +142,8 @@ function TripDetail({ t, onMap, onExport, onDelete, busy }) {
 }
 
 export default function AdminTrips() {
-  const { scope, setScope, availableDays, summary, error, loading, reload, params } =
-    useServiceScope({ allowAll: true, spanDays: 92 });
+  const [params] = useSearchParams();
+  const { data: summary, error, loading, reload } = useAllTrips();
 
   const [search, setSearch] = useState("");
   const [countedF, setCountedF] = useState("all");
@@ -173,6 +224,12 @@ export default function AdminTrips() {
   };
 
   const counted = rows.filter((t) => t.eligible).length;
+  const tripDays = rows.map((t) => t.service_day).filter(Boolean).sort();
+  const firstDay = tripDays[0];
+  const lastDay = tripDays.at(-1);
+  const excludedText = Object.entries(
+    rows.reduce((acc, t) => (t.eligible ? acc : { ...acc, [t.exclusion_reason]: (acc[t.exclusion_reason] ?? 0) + 1 }), {}),
+  ).map(([k, n]) => `${n} ${k.toLowerCase()}`).join(", ");
 
   return (
     <>
@@ -182,17 +239,34 @@ export default function AdminTrips() {
           subtitle="Every trip behind the route figures, with its data quality. Open a trip to inspect its occupancy over time and its map."
         />
 
-        <ScopeBar
-          scope={scope} setScope={setScope} availableDays={availableDays} summary={summary}
-          onRefresh={reload} refreshing={loading}
-        />
+        <section className="rs-scope" aria-label="Trips shown">
+          <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+            <p className="rs-scope-line" role="status" aria-live="polite" style={{ flex: 1 }}>
+              <strong>All recorded trips · both directions</strong>
+              {summary && (
+                <>
+                  {" · "}{plural(rows.length, "trip")} · {counted} counted
+                  {firstDay && ` · ${fmtDay(firstDay)} to ${fmtDay(lastDay)}`}
+                </>
+              )}
+            </p>
+            <button type="button" className="rs-btn" onClick={reload} disabled={loading}>
+              {loading ? "Loading…" : "Refresh"}
+            </button>
+          </div>
+          {summary?.rule && (
+            <p className="rs-scope-rule">
+              Counted: {summary.rule}
+              {excludedText && ` Not counted: ${excludedText}.`} Service day = Manila date the trip started; times are Manila time.
+            </p>
+          )}
+        </section>
 
         {msg && <div className={`admin-msg ${msg.type}`} role="status" style={{ marginBottom: 14 }}>{msg.text}</div>}
         {summary && wanted && !rows.some((t) => t.trip_id === wanted) && (
           <div className="rs-provenance" role="note">
             <div className="rs-provenance-body">
-              Trip <code>{wanted}</code> is not in the selected days ({describeScope(scope)}). Choose the day it
-              ran on above to open it.
+              Trip <code>{wanted}</code> is not among the recorded trips. It may have been deleted.
             </div>
           </div>
         )}
@@ -233,7 +307,7 @@ export default function AdminTrips() {
               <div style={{ padding: 16 }}>
                 <EmptyState
                   title={rows.length ? "No trips match these filters" : "No recorded trips for this selection"}
-                  body={rows.length ? "Clear the search or filters." : "No trips were recorded on these days in this direction."}
+                  body={rows.length ? "Clear the search or filters." : "No trips have been recorded yet."}
                 />
               </div>
             ) : (

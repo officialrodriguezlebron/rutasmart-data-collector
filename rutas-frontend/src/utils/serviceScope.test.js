@@ -11,6 +11,7 @@ import {
   parseScope, scopeToParams, resolveScope, legacyRedirect, fmtPct, describeScope,
   attentionItems, stopAreaFindings, stopAreaSentence, summaryCsvRows, eligibleIdsFor,
   manilaTime, TIME_WINDOWS, scopedPath, defaultRange, addDays, MAX_DAYS, peakWindow, requestErrorText, stopAreaLabel,
+  chunkRanges,
 } from "./serviceScope.js";
 import { capacityStatus } from "../components/admin/definitions.js";
 import { toCsv, csvCell } from "./csv.js";
@@ -371,4 +372,15 @@ test("backend health starts 'down' when no API URL is configured", () => {
   const src = code("hooks/useBackendHealth.js");
   assert.match(src, /useState\(API \? "checking" : "down"\)/);
   assert.match(src, /if \(!API\) return undefined;/);
+});
+
+test("chunkRanges covers a long span in pieces of at most MAX_DAYS, no gaps or overlap", () => {
+  assert.deepEqual(chunkRanges("2026-06-05", "2026-06-05"), [{ dateFrom: "2026-06-05", dateTo: "2026-06-05" }]);
+  const parts = chunkRanges("2026-01-01", "2026-12-01");
+  assert.equal(parts[0].dateFrom, "2026-01-01");
+  assert.equal(parts.at(-1).dateTo, "2026-12-01");
+  for (const p of parts) assert.ok(addDays(p.dateFrom, MAX_DAYS - 1) >= p.dateTo);
+  for (let i = 1; i < parts.length; i++) assert.equal(parts[i].dateFrom, addDays(parts[i - 1].dateTo, 1));
+  assert.deepEqual(chunkRanges("2026-06-10", "2026-06-01"), []);
+  assert.deepEqual(chunkRanges(null, "2026-06-01"), []);
 });
