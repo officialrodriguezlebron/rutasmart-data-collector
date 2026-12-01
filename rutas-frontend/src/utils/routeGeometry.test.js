@@ -12,7 +12,7 @@ import {
   routeLine, ROUTE_LINES, ROUTE_BOUNDS, ROUTE_CENTER, GPS_ENVELOPE, ROUTE_GEOMETRY_VERSION, routeEnds,
 } from "../data/routeGeometry.js";
 import { haversineM, lineLengthM, nearestOnLine } from "./geo.js";
-import { terminalsFor, getTier, stopBasis, peakLabel, OBSERVED_NOTE } from "../pages/stopZoneLabels.js";
+import { terminalsFor, getTier, stopBasis, peakLabel, OBSERVED_NOTE } from "../pages/passengerStopLabels.js";
 import { candidateStatus, snapshotFilename } from "./stopPublication.js";
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -90,10 +90,10 @@ test("no second route geometry in the frontend", () => {
     assert.doesNotMatch(t, /data\/corridor/, f);
     assert.doesNotMatch(t, longRun, f);
   }
-  for (const rel of ["pages/LiveRouteMap.jsx", "pages/StopZoneMap.jsx", "pages/TripMap.jsx", "components/StopZonePublishPreview.jsx"]) {
+  for (const rel of ["pages/PassengerLiveMap.jsx", "pages/PassengerStopMap.jsx", "pages/TripMap.jsx", "components/StopZonePublishPreview.jsx"]) {
     assert.match(code(rel), /data\/routeGeometry/, rel);
   }
-  assert.match(code("pages/LiveRouteMap.jsx"), /routeLine\("MALANDAY-RECTO"\)/);
+  assert.match(code("pages/PassengerLiveMap.jsx"), /routeLine\("MALANDAY-RECTO"\)/);
   assert.match(code("components/StopZonePublishPreview.jsx"), /<Polyline positions=\{routeLine\(direction\)\}/);
 });
 
@@ -103,9 +103,9 @@ test("public stop-zone text describes observed vehicle stops, never crowding or 
     ...["Morning Peak", "Afternoon Peak", "Midday", "Off-Peak"].map(peakLabel)];
   for (const t of texts) assert.doesNotMatch(t, /crowd|demand|busy|busiest|has space|board/i, t);
   assert.match(OBSERVED_NOTE, /not counted boardings/);
-  const page = code("pages/StopZoneMap.jsx");
+  const page = code("pages/PassengerStopMap.jsx");
   assert.doesNotMatch(page, /Board &amp; Alight|High demand|Crowded \(|Busiest on route/);
-  assert.match(code("pages/PublicDashboard.jsx"), /Where jeepneys stop/);
+  assert.match(code("pages/PassengerPage.jsx"), /Where jeepneys stop/);
 });
 
 test("each zone says whether it is a verified stop or inferred from GPS", () => {
@@ -115,7 +115,7 @@ test("each zone says whether it is a verified stop or inferred from GPS", () => 
     /^Inferred from GPS · 102 m from verified stop X$/);
   assert.equal(stopBasis({ canonical_stop_match: { label_source: "ROAD" } }).verified, false);
   assert.equal(stopBasis({}).text, "Inferred from GPS · no verified stop nearby");
-  assert.match(code("pages/StopZoneMap.jsx"), /dashArray: zone\.basis\.verified \? null : "3 3"/);
+  assert.match(code("pages/PassengerStopMap.jsx"), /dashArray: zone\.basis\.verified \? null : "3 3"/);
 });
 
 test("terminal labels sit on the line's own end points", () => {

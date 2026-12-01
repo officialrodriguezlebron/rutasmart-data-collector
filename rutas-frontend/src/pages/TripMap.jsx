@@ -48,7 +48,7 @@ import { useRouteLine } from "../components/map/useRouteLine";
 import {
   Tabs, TabPanel, MapAutoSize, LoadValue, capacityStatus, useFitHeight,
 } from "../components/admin";
-import "./admin/AdminMap.css";
+import "./admin/AdminDemandHotspots.css";
 import "./TripMap.css";
 
 delete L.Icon.Default.prototype._getIconUrl;

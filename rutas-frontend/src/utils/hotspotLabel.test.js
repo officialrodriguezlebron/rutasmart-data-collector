@@ -97,8 +97,8 @@ test("a legacy 'Demand hotspot at …' name from an older backend is shown as a 
 });
 
 test("every published-name display relabels legacy names", () => {
-  assert.match(read("pages/StopZoneMap.jsx"), /esc\(zoneDisplayName\(zone\.name\) \|\| "Stop area"\)/);   // public tooltip
-  assert.match(read("pages/StopZoneMap.jsx"), /\{zoneDisplayName\(selZone\.name\) \|\| selTier\.badge\}/);   // public panel
+  assert.match(read("pages/PassengerStopMap.jsx"), /esc\(zoneDisplayName\(zone\.name\) \|\| "Stop area"\)/);   // public tooltip
+  assert.match(read("pages/PassengerStopMap.jsx"), /\{zoneDisplayName\(selZone\.name\) \|\| selTier\.badge\}/);   // public panel
   assert.match(read("pages/admin/AdminStopZones.jsx"), /\{zoneDisplayName\(z\.name\)\}/);                      // admin table
   assert.match(read("utils/adminFormatters.js"), /zoneDisplayName\(match\.display_name\.trim\(\)\)/);           // preview, maps
 });
@@ -150,7 +150,7 @@ test("every label tone has a colour, separate from the demand palette", () => {
 
 // ── the Demand Hotspots page wiring ──────────────────────────────────────────
 
-const page = read("pages/admin/AdminMap.jsx");
+const page = read("pages/admin/AdminDemandHotspots.jsx");
 
 test("marker colour is the stop area's occupancy band, never a demand tier", () => {
   // The Normal/Moderate/High/Critical tiers classified per-reading occupancy,
@@ -196,7 +196,7 @@ test("basemap keeps a keyless tile URL, attribution and max zoom", () => {
 });
 
 test("the muted basemap is scoped to the tile pane of this map only", () => {
-  const css = read("pages/admin/AdminMap.css");
+  const css = read("pages/admin/AdminDemandHotspots.css");
   assert.match(page, /className="admin-map-muted"/);
   const rule = css.match(/\.admin-map-muted ([^{]+)\{([^}]*)\}/);
   assert.ok(rule, "muted rule present");

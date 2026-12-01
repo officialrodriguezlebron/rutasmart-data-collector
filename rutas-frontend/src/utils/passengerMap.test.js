@@ -5,7 +5,7 @@ import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { freshnessOf, ageMs, agoText, escapeHtml, hasPosition } from "../pages/publicStatus.js";
+import { freshnessOf, ageMs, agoText, escapeHtml, hasPosition } from "../pages/passengerStatus.js";
 import { createVisibilityPoller } from "./visibilityPoller.js";
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -41,11 +41,11 @@ test("older backends without age_s fall back to the timestamp; missing time is o
 
 test("conductor-entered text is escaped before it goes into popup or pin HTML", () => {
   assert.equal(escapeHtml(`<img src=x onerror="alert(1)">&'`), "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;&amp;&#39;");
-  const map = code("pages/LiveRouteMap.jsx");
+  const map = code("pages/PassengerLiveMap.jsx");
   assert.match(map, /escapeHtml\(j\.jeep_code \?\? "Jeepney"\)/);
   assert.match(map, /const label = escapeHtml\(/);
   // the two HTML builders never interpolate raw conductor text
-  const html = map.slice(map.indexOf("function popupHtml"), map.indexOf("export default function LiveRouteMap"));
+  const html = map.slice(map.indexOf("function popupHtml"), map.indexOf("export default function PassengerLiveMap"));
   assert.doesNotMatch(html, /\$\{j\.jeep_code/);
 });
 
@@ -63,9 +63,9 @@ test("no simulated or demo jeepney anywhere in the frontend", () => {
 });
 
 test("counts, the Live label and seats come from real, current data only", () => {
-  const map = code("pages/LiveRouteMap.jsx");
+  const map = code("pages/PassengerLiveMap.jsx");
   assert.match(map, /L\.latLngBounds\(plottable\.map/);                   // framing sees vehicles only
-  const page = code("pages/PublicDashboard.jsx");
+  const page = code("pages/PassengerPage.jsx");
   assert.match(page, /const jeepneys {2}= useMemo\(\(\) => all\.filter/);
   assert.match(page, /const total {5}= jeepneys\.length;/);
   assert.match(page, /liveCount === 0 \? \{ key: "idle"/);
@@ -73,21 +73,21 @@ test("counts, the Live label and seats come from real, current data only", () =>
 });
 
 test("the passenger page has a back button that never leaves a dead end", () => {
-  const page = code("pages/PublicDashboard.jsx");
+  const page = code("pages/PassengerPage.jsx");
   assert.match(page, /aria-label="Go back"/);
   assert.match(page, /location\.key !== "default" \? navigate\(-1\) : navigate\("\/"\)/);
 });
 
 test("not-reporting trips are listed but never drawn; stale ones are drawn as last seen", () => {
-  const map = code("pages/LiveRouteMap.jsx");
+  const map = code("pages/PassengerLiveMap.jsx");
   assert.match(map, /hasPosition\(j\) && \(j\._fresh === "live" \|\| j\._fresh === "stale"\)/);
   assert.match(map, /Last seen/);
-  const page = code("pages/PublicDashboard.jsx");
+  const page = code("pages/PassengerPage.jsx");
   assert.match(page, /const offlineList = useMemo\(\(\) => all\.filter\(\(j\) => j\._fresh === "offline"\)/);
 });
 
 test("markers are keyed by trip: a completed trip's marker is removed, others move in place", () => {
-  const map = code("pages/LiveRouteMap.jsx");
+  const map = code("pages/PassengerLiveMap.jsx");
   assert.match(map, /markersRef\.current\.get\(j\.trip_id\)/);
   assert.match(map, /if \(!seen\.has\(id\)\) \{\s*map\.removeLayer\(m\);\s*markersRef\.current\.delete\(id\);/);
 });

@@ -1,15 +1,15 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { useParams, useNavigate, useLocation } from "react-router-dom";
 import "../components/admin/adminUi.css";
-import "./PublicDashboard.css";
-import StopZoneMap from "./StopZoneMap";
-import LiveRouteMap from "./LiveRouteMap";
+import "./PassengerPage.css";
+import PassengerStopMap from "./PassengerStopMap";
+import PassengerLiveMap from "./PassengerLiveMap";
 import { Tabs, TabPanel, Segmented } from "../components/admin/AppView";
 import { createVisibilityPoller } from "../utils/visibilityPoller";
 import { fetchWithTimeout } from "../utils/httpRetry";
 import {
   DIR_LABEL, statusFor, hasPosition, freshnessOf, ageMs, agoText,
-} from "./publicStatus";
+} from "./passengerStatus";
 
 /**
  * Public passenger page: live jeepneys and where they stop, in the same
@@ -49,7 +49,7 @@ function JeepRow({ j }) {
   );
 }
 
-export default function PublicDashboard() {
+export default function PassengerPage() {
   const { routeId = "MR-001" } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
@@ -186,7 +186,7 @@ export default function PublicDashboard() {
               ]} />
             </div>
 
-            <LiveRouteMap jeepneys={mapped} direction={dirFilter} />
+            <PassengerLiveMap jeepneys={mapped} direction={dirFilter} />
 
             {error && (
               <div className="pd-note pd-note--error" role="alert">
@@ -245,7 +245,7 @@ export default function PublicDashboard() {
                 { id: "RECTO-MALANDAY", label: "Going to Malanday" },
               ]} />
             </div>
-            <StopZoneMap routeId={routeId} direction={mapDir} />
+            <PassengerStopMap routeId={routeId} direction={mapDir} />
           </TabPanel>
         )}
 

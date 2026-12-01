@@ -1,9 +1,13 @@
 """
 stop_validator.py
 =================
+RESEARCH ONLY (thesis evaluation / training). Its stop list is not the app's
+verified stops: those are app/data/canonical_stops.csv via canonical_stop_match.py
+(see tests/test_stop_sources.py).
+
 Ground truth validation for RutaSmart DBSCAN cluster output.
 
-Matches detected stop clusters against the 70 field-verified stops on the
+Matches detected stop clusters against the 70-stop thesis evaluation list on the
 Malanday–Recto corridor using Haversine distance (no external libraries).
 Applies a 50-metre matching threshold to classify clusters as:
 

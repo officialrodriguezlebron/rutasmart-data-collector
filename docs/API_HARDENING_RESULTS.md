@@ -17,7 +17,7 @@ R10 (dropping coordinates from the out-of-corridor warning) is not done. These a
 | R4 | `/admin/import`: 5/min per user. CSV handling unchanged | `app/main.py` |
 | R5 | `start-trip` and `end-trip`: still 10/min, now keyed by **user** instead of IP. Still always on, still role-protected | `app/routes/trip_routes.py` |
 | R6 | Request ID plus a structured log line; `X-Cache: HIT/MISS` on the cached admin analytics endpoints | `app/main.py`, `app/analytics_cache.py` |
-| R7 | 10 s timeout on the public dashboard poll and the public stop-zone fetch; `protectedFetch` (unused) gets the 30 s default | `src/utils/httpRetry.js`, `src/pages/PublicDashboard.jsx`, `src/services/api.js` |
+| R7 | 10 s timeout on the public dashboard poll and the public stop-zone fetch; `protectedFetch` (unused) gets the 30 s default | `src/utils/httpRetry.js`, `src/pages/PassengerPage.jsx`, `src/services/api.js` |
 | R8 | Pool comment corrected: 5 + 5 = 10 connections, not 15 | `app/database.py` |
 | R9 | ML endpoint: one bulk log query instead of one per trip, and the request's session instead of its own `SessionLocal` | `app/routes/ml_random_forest.py` |
 

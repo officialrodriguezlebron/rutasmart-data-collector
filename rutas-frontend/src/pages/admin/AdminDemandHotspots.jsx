@@ -26,7 +26,7 @@ import {
 } from "../../components/admin";
 import "../AdminDashboard.css";
 import OccupancyHeatmap from "./OccupancyHeatmap";
-import "./AdminMap.css";
+import "./AdminDemandHotspots.css";
 
 /**
  * Demand Hotspots: "Where and when should I investigate service?"
@@ -90,7 +90,7 @@ const labelOf = (c) => stopAreaLabel(hotspotLabel(c.canonical_stop_match, c));
 const tripOption = (t) =>
   `${fmtDay(t.service_day)} · ${manilaTime(t.start_time)} · ${DIRECTION_LABEL[t.direction] ?? t.direction} · ${t.vehicle || "—"}`;
 
-export default function AdminMap() {
+export default function AdminDemandHotspots() {
   const [params, setParams] = useSearchParams();
   const [token, reload] = useRefresh();
   const [tab, setTab] = useState("map");

@@ -91,43 +91,6 @@
    not depend on a subtle background change alone. */
 .admin-nav-item.active { box-shadow: inset 3px 0 0 var(--rs-fill-info); color: #fff; }
 
-/* Page header
-   ------------------------------------------------------------------------ */
-
-.rs-pagehead { margin-bottom: var(--rs-6); }
-
-.rs-pagehead-top {
-  display: flex; align-items: flex-start; justify-content: space-between;
-  gap: var(--rs-4); flex-wrap: wrap;
-}
-
-.rs-pagehead h1 {
-  margin: 0; font-size: 26px; font-weight: 650;
-  letter-spacing: -0.015em; line-height: 1.2; color: var(--rs-text);
-}
-
-.rs-pagehead-sub {
-  margin: var(--rs-2) 0 0; max-width: 70ch;
-  font-size: 13px; line-height: 1.55; color: var(--rs-text-3);
-}
-
-.rs-pagehead-actions { display: flex; gap: var(--rs-2); flex-wrap: wrap; }
-
-/* Section header
-   ------------------------------------------------------------------------ */
-
-.rs-sectionhead {
-  display: flex; align-items: baseline; gap: var(--rs-3);
-  flex-wrap: wrap; margin: var(--rs-8) 0 var(--rs-3);
-}
-
-.rs-sectionhead h2 {
-  margin: 0; font-size: 15px; font-weight: 640;
-  letter-spacing: 0.01em; color: var(--rs-text);
-}
-
-.rs-sectionhead-note { font-size: 12px; line-height: 1.5; color: var(--rs-text-3); }
-
 /* Metric card
    ------------------------------------------------------------------------ */
 
@@ -305,7 +268,6 @@
 }
 
 @media (max-width: 760px) {
-  .rs-pagehead h1 { font-size: 22px; }
   .rs-metrics { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
   .rs-controls { padding: var(--rs-3); }
   .rs-select, .rs-field { min-width: 0; width: 100%; }
@@ -336,15 +298,6 @@ input.rs-select { min-width: 150px; color-scheme: dark; }
 .rs-load-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .rs-load-label { font-size: 11.5px; color: var(--rs-text-3); }
 
-.rs-how {
-  margin-top: var(--rs-8); padding: var(--rs-3) var(--rs-4);
-  border: 1px solid var(--rs-border); border-radius: var(--rs-radius);
-  background: var(--rs-surface-2);
-}
-.rs-how summary { cursor: pointer; font-size: 13.5px; font-weight: 620; color: var(--rs-text-2); }
-.rs-how summary:focus-visible { outline: 2px solid var(--rs-focus); outline-offset: 2px; }
-.rs-how ul { margin: var(--rs-3) 0 0; padding-left: 18px; display: grid; gap: 8px; }
-.rs-how li { font-size: 13px; line-height: 1.6; color: var(--rs-text-2); max-width: 95ch; }
 
 .rs-attn { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--rs-3);
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }

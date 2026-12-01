@@ -167,15 +167,6 @@ export function samplePoints(points, limit) {
   return Array.from({ length: limit }, (_, i) => points[Math.round(i * step)]);
 }
 
-/** Swatches for the marker kinds (same styles the maps draw). */
-export const LEGEND_SWATCH = {
-  path:     { width: 18, height: 0, borderTop: "3px solid #fb923c", borderRadius: 0 },
-  verified: { background: "#7c3aed", border: "1.5px solid #fff" },
-  named:    { background: "transparent", border: "2px solid #e5e7eb" },
-  fallback: { background: "transparent", border: "1.5px dashed #9ca3af" },
-  corridor: { width: 18, height: 0, borderTop: "2px solid #42a5f5", borderRadius: 0, opacity: 0.6 },
-  raw:      { background: "#2e7d32", width: 6, height: 6 },
-};
 
 /** GPS reading quality: bright on the dark maps, each with its meaning. */
 export const GPS_QUALITY = [

@@ -2,7 +2,6 @@ import axios from "axios";
 import { authService } from "./authService";
 import { tripService } from "./tripService.js";
 import { getOrCreateDeviceId } from "../utils/deviceId";
-import { createSharedRequest } from "../utils/sharedRequest";
 import { createApiCache } from "../utils/apiCache";
 import {
   DEFAULT_TIMEOUT_MS, fetchWithTimeout, isCancel, isTimeout, retryDelayMs, timeoutFor,
@@ -48,7 +47,7 @@ let sessionExpiryHandled = false;
  * The conductor can sign in when convenient; active_trip and the offline
  * queue are never touched here, so nothing is lost either way.
  */
-export function expireSession(
+function expireSession(
   message = "Your session has expired. Please sign in again."
 ) {
   if (sessionExpiryHandled) return;
@@ -77,36 +76,6 @@ export function expireSession(
 /** Re-arm the latch after a successful sign-in. */
 export function resetSessionExpiryLatch() {
   sessionExpiryHandled = false;
-}
-
-/**
- * Headers for a protected endpoint called through raw fetch().
- *
- * Mirrors what the axios interceptors below attach, so the two transports
- * stay in step. Do NOT use this for /public/* — those endpoints are
- * anonymous by design and are exempt from the API key on the backend.
- */
-export function protectedHeaders(extra = {}) {
-  const headers = {
-    "X-API-Key": import.meta.env.VITE_API_KEY || "",
-    ...extra,
-  };
-  const token = authService.getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
-  return headers;
-}
-
-/** fetch() for protected endpoints: attaches auth headers, handles 401. */
-export async function protectedFetch(url, options = {}) {
-  // Nothing calls this at present; it keeps the axios default timeout so a
-  // future caller cannot hang forever.
-  const res = await fetchWithTimeout(url, {
-    timeoutMs: DEFAULT_TIMEOUT_MS,
-    ...options,
-    headers: protectedHeaders(options.headers || {}),
-  });
-  if (res.status === 401 && !isLoginRequest(url)) expireSession();
-  return res;
 }
 
 // ── Attach the signed session token to every axios request ─────────────────
@@ -171,7 +140,6 @@ const cached = (key, fetcher, { force = false, ttlMs = ADMIN_TTL_MS } = {}) =>
 // ── Auth ───────────────────────────────────────────────────────────────────
 export const loginAdmin     = (data) => API.post("/auth/login/admin", data);
 export const loginConductor = (data) => API.post("/auth/login/conductor", data);
-export const seedUsers      = ()     => API.post("/auth/seed");
 export const createUser     = (data) => API.post("/auth/create", data);
 export const getConductors  = ()     => API.get("/auth/conductors");
 /** Remove one conductor's access (deactivation; trips and readings are kept).
@@ -254,21 +222,8 @@ export const getRawLogs       = (tripId, quality = "all", config = {}) =>
   API.get(`/analytics/${tripId}/logs?quality=${quality}`, config);
 
 // ── Admin ──────────────────────────────────────────────────────────────────
-/**
- * The admin trip list, shared by every admin page.
- *
- * Ten pages read it and the Trips page used to request it twice per visit.
- * Callers that mount together now share one request, and the result is
- * reused for 30 s. Pass { force: true } from an explicit Refresh. Deleting or
- * importing a trip drops the shared copy.
- */
-const sharedAdminTrips = createSharedRequest(() => API.get("/admin/trips"), { ttlMs: 30000 });
-export const getAdminTrips = ({ force = false } = {}) => sharedAdminTrips.get({ force });
-export const invalidateAdminTrips = () => sharedAdminTrips.invalidate();
-
 /** After a trip is deleted or imported every cached admin read may change. */
-export function invalidateAdminData() {
-  invalidateAdminTrips();
+function invalidateAdminData() {
   apiCache.invalidate();
 }
 export const deleteTrip    = (tripId) =>

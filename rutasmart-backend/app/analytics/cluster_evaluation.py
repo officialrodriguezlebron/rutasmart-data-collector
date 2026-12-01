@@ -7,9 +7,9 @@ Implements the ML evaluation metrics required by the professor's revision:
                                  inter-cluster separation (-1 to +1, higher = better)
   2. Davies-Bouldin Index     — ratio of within-cluster scatter to
                                  between-cluster separation (lower = better)
-  3. Ground Truth Comparison  — matches detected clusters against the 70
-                                 field-verified stops along the
-                                 Malanday-Recto corridor using MAE on centroid offset
+  3. Ground Truth Comparison  — matches detected clusters against the 70-stop
+                                 thesis evaluation list (not the app's verified
+                                 stops) along the Malanday-Recto corridor using MAE on centroid offset
   4. Detection Confusion Matrix — TP/FP/FN counts at configurable match
                                   threshold (default 100m)
 
@@ -18,7 +18,7 @@ Why these metrics for DBSCAN on GPS data
 Silhouette and Davies-Bouldin are standard unsupervised clustering metrics
 used when no ground truth exists (e.g., exploratory field data). The ground
 truth comparison (MAE + confusion matrix) is used when a reference set is
-available — in our case, the 70 field-verified stops along the Malanday-Recto
+available — in our case, the 70-stop thesis evaluation list along the Malanday-Recto
 corridor, cross-referenced with LTFRB franchise documents. Together they
 answer two distinct questions:
 
@@ -39,9 +39,15 @@ from typing import List, Tuple, Optional
 
 from app.analytics.corridor import haversine_m, EARTH_RADIUS_M
 
-# ── 70 field-verified stops along Malanday-Recto ──────────────────────────────
-# Source: Field-verified stop coordinates cross-referenced with official LTFRB
-# franchise route documents for the Malanday–Recto corridor (70 stops)
+# ── RESEARCH ONLY: the thesis's 70-stop EVALUATION list ──────────────────────
+# The fixed ground truth the thesis used to score DBSCAN (precision / recall,
+# Chapter results), from stop names cross-referenced with the LTFRB franchise
+# route documents. It is kept unchanged so those results can be re-run.
+#
+# It is NOT the app's verified stops. Every name or stop the app shows comes
+# from the verified-stop registry, app/data/canonical_stops.csv (a byte copy
+# of tools/geocoder/canonical_stops.csv) via canonical_stop_match.py. A test
+# (tests/test_stop_sources.py) keeps this list out of every app-facing module.
 GROUND_TRUTH_STOPS: List[Tuple[str, float, float]] = [
     ("MacArthur / Woodlands Drive",          14.7187, 120.957),
     ("MacArthur / Del Pilar, Malanday",      14.7183, 120.957),

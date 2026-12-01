@@ -6,16 +6,11 @@
  */
 import "./adminUi.css";
 
-export { default as AdminPageHeader } from "./AdminPageHeader";
-export { default as SectionHeader } from "./SectionHeader";
 export { default as EmptyState, UnavailableState, ErrorState } from "./EmptyState";
 export { default as LoadingState, SkeletonMetrics } from "./LoadingState";
-export { capacityStatus, METRIC_TEXT } from "./definitions";
-export { default as ScopeBar } from "./ScopeBar";
-export { useServiceScope, useStopAreas } from "./useServiceScope";
-export {
-  HowCalculated, LoadValue, WindowTable, DailyTable, AttentionList,
-} from "./Inspector";
+export { capacityStatus } from "./definitions";
+export { useStopAreas } from "./useStopAreas";
+export { LoadValue, AttentionList } from "./Inspector";
 export { default as LoadFactorChart } from "./LoadFactorChart";
 export {
   Tabs, TabPanel, Segmented, DirectionSwitch, DayPicker, WindowCards, StopAreaRows, MapAutoSize,

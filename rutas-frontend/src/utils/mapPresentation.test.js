@@ -120,7 +120,7 @@ test("label budget grows with zoom; sampling keeps ends and caps the count", () 
 // ── wiring: display vs analytical geometry on every map ──────────────────────
 
 const tripMap = read("pages/TripMap.jsx");
-const demand = read("pages/admin/AdminMap.jsx");
+const demand = read("pages/admin/AdminDemandHotspots.jsx");
 const zones = read("pages/admin/AdminStopZones.jsx");
 const preview = read("components/StopZonePublishPreview.jsx");
 

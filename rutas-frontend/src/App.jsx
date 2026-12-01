@@ -4,7 +4,7 @@ import ErrorBoundary  from "./components/ErrorBoundary";
 
 import Login            from "./pages/Login";
 import Signup           from "./pages/Signup";
-import PublicDashboard  from "./pages/PublicDashboard";
+import PassengerPage  from "./pages/PassengerPage";
 import Dashboard        from "./pages/Dashboard";
 import TripSetup        from "./pages/TripSetup";
 import Recording        from "./pages/Recording";
@@ -12,7 +12,7 @@ import TripSummary      from "./pages/TripSummary";
 import SavedTrips       from "./pages/SavedTrips";
 import AdminShell       from "./pages/admin/AdminShell";
 import AdminOverview    from "./pages/admin/AdminOverview";
-import AdminMap         from "./pages/admin/AdminMap";
+import AdminDemandHotspots         from "./pages/admin/AdminDemandHotspots";
 import AdminTrips       from "./pages/admin/AdminTrips";
 import AdminStopZones   from "./pages/admin/AdminStopZones";
 import AdminExport      from "./pages/admin/AdminExport";
@@ -55,8 +55,8 @@ export default function App() {
       <Router>
         <Routes>
         {/* Public — no login required */}
-        <Route path="/route/:routeId" element={<PublicDashboard />} />
-        <Route path="/route"          element={<PublicDashboard />} />
+        <Route path="/route/:routeId" element={<PassengerPage />} />
+        <Route path="/route"          element={<PassengerPage />} />
         <Route path="/login"          element={<Login />} />
         <Route path="/signup"         element={<Signup />} />
         <Route path="/"               element={<RootRedirect />} />
@@ -81,7 +81,7 @@ export default function App() {
           <Route path="/admin">
             <Route index element={<Navigate to="overview" replace />} />
             <Route path="overview"   element={<AdminOverview />} />
-            <Route path="map"        element={<AdminMap />} />
+            <Route path="map"        element={<AdminDemandHotspots />} />
             <Route path="trips"      element={<AdminTrips />} />
             <Route path="stop-zones" element={<AdminStopZones />} />
             <Route path="conductors" element={<AdminConductors />} />

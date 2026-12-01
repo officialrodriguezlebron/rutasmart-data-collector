@@ -823,7 +823,7 @@ def get_action_items(request: Request, db: Session = Depends(get_db)):
     """
     PHT_OFFSET = timedelta(hours=8)
 
-    def _nearest_gt_local(lat: float, lon: float, direction: Optional[str] = None) -> Optional[str]:
+    def _verified_stop_name(lat: float, lon: float, direction: Optional[str] = None) -> Optional[str]:
         """The verified canonical stop this zone is named after (NAMED or
         NEAR, same matcher as every map), or None. Never the evaluation
         ground truth, which is a separate dataset."""
@@ -879,7 +879,7 @@ def get_action_items(request: Request, db: Session = Depends(get_db)):
         z_lat, z_lon = float(z.lat), float(z.lon)
         cov = _coverage_pct(z_lat, z_lon)
         if cov >= 60:
-            gt_name  = _nearest_gt_local(z_lat, z_lon, z.direction)
+            gt_name  = _verified_stop_name(z_lat, z_lon, z.direction)
             dir_disp = "Malanday → Recto" if z.direction == "MALANDAY-RECTO" else "Recto → Malanday"
             if gt_name:
                 headline_p1 = (
@@ -973,7 +973,7 @@ def get_action_items(request: Request, db: Session = Depends(get_db)):
         z_lat, z_lon = float(z.lat), float(z.lon)
         cov = _coverage_pct(z_lat, z_lon)
         if cov >= 60:
-            gt_name  = _nearest_gt_local(z_lat, z_lon, z.direction)
+            gt_name  = _verified_stop_name(z_lat, z_lon, z.direction)
             dir_disp = "Malanday → Recto" if z.direction == "MALANDAY-RECTO" else "Recto → Malanday"
             if gt_name:
                 headline_p3 = (

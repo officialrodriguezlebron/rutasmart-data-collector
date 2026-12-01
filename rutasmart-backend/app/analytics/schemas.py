@@ -7,25 +7,6 @@ from pydantic import BaseModel
 from typing import List, Dict, Optional
 
 
-class FieldStopMatchOut(BaseModel):
-    """Obsolete: nearest pin from app/data/field_stops.json.
-
-    Superseded by CanonicalStopMatchOut and no longer attached to any
-    response. Kept only because app/analytics/field_stop_match.py (now
-    unwired) and its tests still reference it.
-    """
-    status:                str            # matched | needs_review | unmatched
-    stop_id:               Optional[str]   = None
-    stop_name:             Optional[str]   = None
-    distance_m:            Optional[float] = None
-    direction:             Optional[str]   = None
-    confidence:            Optional[str]   = None
-    ambiguous:             bool            = False
-    alternative_stop_name: Optional[str]   = None
-    contested:             bool            = False
-    reason:                str             = ""
-
-
 class CanonicalStopMatchOut(BaseModel):
     """How a detected hotspot is labelled against the verified canonical stops.
 

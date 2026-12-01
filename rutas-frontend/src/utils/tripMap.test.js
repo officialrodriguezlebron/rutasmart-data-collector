@@ -12,7 +12,7 @@ const read = (rel) => readFileSync(join(SRC, rel), "utf8");
 const tripMap = read("pages/TripMap.jsx");
 const trips = read("pages/admin/AdminTrips.jsx");
 const zones = read("pages/admin/AdminStopZones.jsx");
-const demand = read("pages/admin/AdminMap.jsx");
+const demand = read("pages/admin/AdminDemandHotspots.jsx");
 
 // ── direction and trip selection ─────────────────────────────────────────────
 

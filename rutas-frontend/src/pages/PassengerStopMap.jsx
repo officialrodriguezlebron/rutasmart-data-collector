@@ -1,5 +1,5 @@
 /**
- * StopZoneMap: where recorded jeepneys stop, for passengers.
+ * PassengerStopMap: where recorded jeepneys stop, for passengers.
  *
  * The zones are the published stop zones (GET /public/route/:id/stop-zones):
  * places where the GPS of recorded trips shows vehicles dwelling. They are
@@ -27,7 +27,7 @@ L.Icon.Default.mergeOptions({
 });
 
 import { routeLine, ROUTE_CENTER } from "../data/routeGeometry";
-import { terminalsFor, getTier, stopBasis, peakLabel, OBSERVED_NOTE } from "./stopZoneLabels";
+import { terminalsFor, getTier, stopBasis, peakLabel, OBSERVED_NOTE } from "./passengerStopLabels";
 import { nearestOnLine } from "../utils/geo";
 import { getPublicStopZones } from "../services/api";
 import { zoneDisplayName } from "../utils/adminFormatters";
@@ -266,7 +266,7 @@ function PassengerMap({ zones, direction, meta }) {
 // direction prop: "MALANDAY-RECTO" | "RECTO-MALANDAY"
 // Fetches the correct stops from the API for that direction,
 // then passes direction straight to PassengerMap — no guessing needed.
-export default function StopZoneMap({
+export default function PassengerStopMap({
   routeId   = "MR-001",
   direction = "MALANDAY-RECTO",
 }) {

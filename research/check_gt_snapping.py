@@ -1,7 +1,7 @@
 """
 B1 snap-check: report how far each GT stop lies from its nearest corridor point.
 Flags stops > 80 m and notes which corridor (MR/RM) gives the closer snap.
-Run from project root: python check_gt_snapping.py
+RESEARCH ONLY (the thesis evaluation list). Run: python research/check_gt_snapping.py
 """
 import math
 import sys
@@ -9,7 +9,7 @@ import os
 
 # The approved route line and the evaluation ground truth, from their single
 # sources (this script used to carry inline copies of both).
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "rutasmart-backend"))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "rutasmart-backend"))
 from app.analytics.corridor import MR_CORRIDOR, RM_CORRIDOR  # noqa: E402
 from app.analytics.cluster_evaluation import GROUND_TRUTH_STOPS  # noqa: E402
 

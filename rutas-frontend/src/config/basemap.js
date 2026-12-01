@@ -2,7 +2,7 @@
  * RutaSmart basemap configuration
  * ===============================
  * Single source of truth for the Leaflet tile layer used by every map in the
- * app (TripMap, AdminMap, StopZoneMap, StopZonePublishPreview).
+ * app (TripMap, AdminDemandHotspots, PassengerStopMap, StopZonePublishPreview).
  *
  * Why this moved off CARTO
  * ------------------------

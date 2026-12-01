@@ -75,7 +75,7 @@ test("the request options and URL reach fetch unchanged, with a signal", async (
   assert.equal("timeoutMs" in seen.o || "read" in seen.o || "fetchImpl" in seen.o, false);
 });
 
-// The PublicDashboard guard: one poll at a time, cleared in finally{}.
+// The PassengerPage guard: one poll at a time, cleared in finally{}.
 test("after a timed-out poll the next poll runs normally", async () => {
   let inFlight = false, data = null, error = null;
   const responses = [hangingFetch, okFetch({ polled_at: "t2" })];

@@ -1,4 +1,4 @@
-/* ── AdminMap page layout ─────────────────────────────────────────────────── */
+/* ── AdminDemandHotspots page layout ─────────────────────────────────────────────────── */
 /* The page used to be position:absolute; inset:0; overflow:hidden, which
    pinned it to the viewport and forced the right panel to scroll inside
    itself. With a list inside that scroller there were two scrollbars, and

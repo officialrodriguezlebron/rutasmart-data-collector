@@ -232,13 +232,13 @@ test("the 100% line is drawn only on the plotted load-factor chart, and labelled
   const chart = read("components/admin/LoadFactorChart.jsx");
   assert.match(chart, /100% = every seat taken/);
   assert.match(chart, /if \(series\.length < 2\)/);            // no series, no line
-  for (const f of ["pages/admin/AdminTrips.jsx", "pages/admin/AdminOverview.jsx", "pages/admin/AdminMap.jsx", "pages/admin/AdminStopZones.jsx"]) {
+  for (const f of ["pages/admin/AdminTrips.jsx", "pages/admin/AdminOverview.jsx", "pages/admin/AdminDemandHotspots.jsx", "pages/admin/AdminStopZones.jsx"]) {
     assert.doesNotMatch(read(f), /rs-bar-ref|trips-load-ref/, f);
   }
 });
 
 test("occupancy is never labelled as passenger demand on the inspector pages", () => {
-  for (const f of ["pages/admin/AdminOverview.jsx", "pages/admin/AdminMap.jsx", "pages/admin/AdminStopZones.jsx", "pages/admin/AdminTrips.jsx"]) {
+  for (const f of ["pages/admin/AdminOverview.jsx", "pages/admin/AdminDemandHotspots.jsx", "pages/admin/AdminStopZones.jsx", "pages/admin/AdminTrips.jsx"]) {
     const src = code(f);
     assert.doesNotMatch(src, /High \+ Critical demand|Critical demand|demand tier|DemandTierLegend|DemandDistribution/i, f);
     assert.doesNotMatch(src, /silhouette|davies|precision|recall|minPts|eps_m/i, f);
@@ -270,13 +270,11 @@ test("default windows end on the latest service day and never exceed 92 days", (
   assert.deepEqual(resolveScope(parseScope(P("")), [{ date: "2026-11-05" }], 92).dateFrom, "2026-08-06");
 });
 
-test("the filter bar has no unbounded 'All days' mode and clamps typed ranges", () => {
-  const bar = code("components/admin/ScopeBar.jsx");
-  assert.doesNotMatch(bar, /All days|allowAllDays/);
-  assert.match(bar, /daysBetween\(v, to\) > MAX_DAYS/);
-  assert.match(bar, /daysBetween\(from, v\) > MAX_DAYS/);
-  const hook = code("components/admin/useServiceScope.js");
-  assert.match(hook, /const ready = Boolean\(scope\.dateFrom && scope\.dateTo\);/);   // never an open-ended request
+test("day pickers never build a range longer than the API's 92 days", () => {
+  for (const f of ["components/admin/useInspector.js", "pages/admin/OccupancyHeatmap.jsx"]) {
+    const src = code(f);
+    assert.match(src, /if \(daysBetween\(x, y\) <= MAX_DAYS\)/, f);           // a longer tap falls back to one day
+  }
 });
 
 test("a missing load factor reads 'No observations', never a colour band or 0%", () => {
@@ -287,7 +285,7 @@ test("a missing load factor reads 'No observations', never a colour band or 0%",
 
 // ── one scope for stop areas ────────────────────────────────────────────────
 test("stop-area pages use every eligible trip, with that run's own denominator", () => {
-  for (const f of ["pages/admin/AdminMap.jsx", "pages/admin/AdminStopZones.jsx", "pages/admin/AdminOverview.jsx"]) {
+  for (const f of ["pages/admin/AdminDemandHotspots.jsx", "pages/admin/AdminStopZones.jsx", "pages/admin/AdminOverview.jsx"]) {
     const src = code(f);
     assert.match(src, /useStopAreas\(scope, direction, token\)/, f);
     assert.match(src, /coverage\?\.eligible_trips/, f);
@@ -331,7 +329,7 @@ test("a 413 refusal is described with its counts, never as an empty result", () 
 });
 
 test("pages show a stop-area error in place of the list, findings and CSV", () => {
-  const map = code("pages/admin/AdminMap.jsx");
+  const map = code("pages/admin/AdminDemandHotspots.jsx");
   // the error branch comes before any empty-state text
   for (const empty of ["No repeated stop areas were found for these trips."]) {
     const firstError = map.indexOf("{a.error ? (");
@@ -348,7 +346,7 @@ test("pages show a stop-area error in place of the list, findings and CSV", () =
 });
 
 test("Refresh bypasses the client copy of stop areas", () => {
-  const hook = code("components/admin/useServiceScope.js");
+  const hook = code("components/admin/useStopAreas.js");
   assert.match(hook, /const force = seenToken\.current !== token;/);
   assert.match(code("services/api.js"), /getStopAreas = \(scope, \{ force = false \} = \{\}\)/);
 });
@@ -370,7 +368,7 @@ test("inspector pages never name a stop area a 'demand hotspot' or the heat 'dem
   assert.equal(stopAreaLabel(named), named);                                       // verified names untouched
   assert.doesNotMatch(HEAT_LEGEND.title, /demand/i);
   assert.doesNotMatch(markerKind({ source: "GENERIC" }).type + markerKind({ source: "ROAD" }).type, /demand|hotspot/i);
-  for (const f of ["pages/admin/AdminMap.jsx", "pages/admin/AdminStopZones.jsx", "pages/admin/AdminOverview.jsx"]) {
+  for (const f of ["pages/admin/AdminDemandHotspots.jsx", "pages/admin/AdminStopZones.jsx", "pages/admin/AdminOverview.jsx"]) {
     assert.match(code(f), /stopAreaLabel\(hotspotLabel\(c\.canonical_stop_match, c\)\)/, f);
   }
 });
@@ -382,7 +380,7 @@ test("frontend CSV guard matches the backend rule (leading spaces / apostrophes 
 
 // ── lint fixes keep behaviour: no setState inside effect bodies ──────────────
 test("public stop map: a direction change shows loading and no stale stops until its own stops arrive", () => {
-  const src = code("pages/StopZoneMap.jsx");
+  const src = code("pages/PassengerStopMap.jsx");
   assert.match(src, /const key = `\$\{routeId\}\|\$\{direction\}`;/);
   assert.match(src, /const loading = result\.key !== key;/);
   assert.match(src, /const zones {3}= loading \? \[\] : result\.zones;/);

@@ -1,6 +1,10 @@
 """
 geocode_stops.py
 ================
+RESEARCH ONLY (thesis evaluation / training). Its stop list is not the app's
+verified stops: those are app/data/canonical_stops.csv via canonical_stop_match.py
+(see tests/test_stop_sources.py).
+
 STEP 1 of the RutaSmart Random Forest training pipeline.
 
 Geocodes Malanday-Recto corridor stop names via the Nominatim OpenStreetMap API

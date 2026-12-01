@@ -135,7 +135,7 @@ All comparisons ran on SQLite built from the **35,326 real coordinates**, split 
 | Backend (`pytest`) | 298 | **324 passed** (+26) |
 | Frontend (`node --test`) | 35 | **46 passed** (+11) |
 | Frontend production build | passes | passes |
-| ESLint on changed files | – | no new problems (`StopZoneMap.jsx`'s one error and one warning are identical at HEAD) |
+| ESLint on changed files | – | no new problems (`PassengerStopMap.jsx`'s one error and one warning are identical at HEAD) |
 
 **New backend tests (26):**
 - `test_p1_equivalence.py` (6): old vs new for preview ×2, publish, recommendations and action-items, plus fixed query counts.

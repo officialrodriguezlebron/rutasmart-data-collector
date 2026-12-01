@@ -50,7 +50,7 @@ test("the occupancy view reads only aggregated segments, never raw readings, and
   const view = readFileSync(join(SRC, "pages/admin/OccupancyHeatmap.jsx"), "utf8");
   assert.doesNotMatch(view, /getRawLogs|useTripReadings/);
   assert.match(readFileSync(join(SRC, "services/api.js"), "utf8"), /\/analytics\/occupancy-segments\?/);
-  for (const f of ["pages/PublicDashboard.jsx", "pages/StopZoneMap.jsx", "pages/LiveRouteMap.jsx"]) {
+  for (const f of ["pages/PassengerPage.jsx", "pages/PassengerStopMap.jsx", "pages/PassengerLiveMap.jsx"]) {
     assert.doesNotMatch(readFileSync(join(SRC, f), "utf8"), /occupancy-segments|OccupancyHeatmap/, f);
   }
 });

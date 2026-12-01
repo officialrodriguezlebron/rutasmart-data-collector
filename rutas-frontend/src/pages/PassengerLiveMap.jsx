@@ -3,8 +3,8 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_OPTIONS } from "../config/basemap";
 import { routeLine, ROUTE_CENTER } from "../data/routeGeometry";
-import { DIR_LABEL, statusFor, hasPosition, agoText, escapeHtml } from "./publicStatus";
-import "./LiveRouteMap.css";
+import { DIR_LABEL, statusFor, hasPosition, agoText, escapeHtml } from "./passengerStatus";
+import "./PassengerLiveMap.css";
 
 /**
  * Live vehicle map for the public passenger page.
@@ -13,7 +13,7 @@ import "./LiveRouteMap.css";
  * and moved in place, so a poll never rebuilds the layer (no flicker, popups
  * stay open); only vehicles that appear or disappear touch it.
  *
- * Real jeepneys arrive already classified (PublicDashboard): `_fresh` is
+ * Real jeepneys arrive already classified (PassengerPage): `_fresh` is
  * "live" (current position) or "stale" (last known place, drawn faded and
  * dashed and labelled "last seen"). Jeepneys that stopped reporting are not
  * passed in: an old coordinate is never drawn as a vehicle.
@@ -63,7 +63,7 @@ function markerIcon(j) {
   });
 }
 
-export default function LiveRouteMap({ jeepneys = [], direction = "all", height }) {
+export default function PassengerLiveMap({ jeepneys = [], direction = "all", height }) {
   const elRef = useRef(null);
   const mapRef = useRef(null);
   const markersRef = useRef(new Map());

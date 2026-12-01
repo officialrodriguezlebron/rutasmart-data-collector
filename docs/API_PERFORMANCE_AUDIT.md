@@ -24,9 +24,9 @@ The Frequency column lists what triggers each call. DB cost is Low (one small qu
 | Endpoint | Method | Frontend caller | Frequency | DB cost | Ext. API | Cacheable | Duplicate risk | Pri |
 |---|---|---|---|---|---|---|---|---|
 | `/` | GET | `hooks/useBackendHealth.js:33` (Recording) | every 30 s while recording | none | no | n/a | low | – |
-| `/public/route/{id}` | GET | `PublicDashboard.jsx:77` | **every 5 s per open passenger tab**, also while the tab is hidden | **N+1**: 1 + one "last log" query per active trip (`main.py:221`) | no | yes, 2–5 s, shared by every viewer | **high**: identical for every viewer | **P0** |
-| `/public/route/{id}/stop-zones` | GET | `StopZoneMap.jsx:334` | on mount and on each direction toggle, no abort | Low | no | yes, until next publish | med: re-fetched on every toggle back | P1 |
-| `/public/route/{id}/path` | GET | **none**; `StopZoneMap.jsx:4` says it is no longer fetched | – | **N+1** `count()` per trip | no | yes | – | P2 (dead) |
+| `/public/route/{id}` | GET | `PassengerPage.jsx:77` | **every 5 s per open passenger tab**, also while the tab is hidden | **N+1**: 1 + one "last log" query per active trip (`main.py:221`) | no | yes, 2–5 s, shared by every viewer | **high**: identical for every viewer | **P0** |
+| `/public/route/{id}/stop-zones` | GET | `PassengerStopMap.jsx:334` | on mount and on each direction toggle, no abort | Low | no | yes, until next publish | med: re-fetched on every toggle back | P1 |
+| `/public/route/{id}/path` | GET | **none**; `PassengerStopMap.jsx:4` says it is no longer fetched | – | **N+1** `count()` per trip | no | yes | – | P2 (dead) |
 | `/log/` | POST | `Recording.jsx:360` (live), `Recording.jsx:207` (queue flush) | **every 3 s per device**, plus an **unpaced flush of the whole queue every tick** | Low (trip lookup + insert) | no | no | **high: see §4.1** | **P0** |
 | `/trip/start-trip` | POST | `TripSetup.jsx:58` | explicit | Low | no | no | low | – |
 | `/trip/end-trip/{id}` | POST | `Recording.jsx:441` | explicit, 3 attempts (0/2/5 s) | Low | no | no | low | – |
@@ -54,7 +54,7 @@ The Frequency column lists what triggers each call. DB cost is Low (one small qu
 | `/admin/route/{r}/publish-stops` | POST | StopZonePublishPreview (both directions in parallel) | explicit | **High + N+1** (one log query per trip, `stop_zone_routes.py:115`) | no | never; it **invalidates** zones | low | P1 |
 | `/admin/route/{r}/preview-stops` | GET | `StopZonePublishPreview.jsx:266` ×2 directions | each time the preview opens | **High + N+1** (`stop_zone_routes.py:255`) | no | yes, until data changes | med | P1 |
 | `/admin/route/{r}/published-stops` | GET | `StopZonePublishPreview.jsx:265` ×2 | on preview open | Low | no | yes, until publish | low | – |
-| `/stop-zones/recommendations` | GET | AdminOverview ×2 dirs (**mount**), AdminMap (zones tab), StopZoneManagement ×2 | mount | High (already one bulk query, plus an O(zones × points) Python scan) | no | yes, until publish or new trips | **med: Overview fetches both directions just to show two counts** | P1 |
+| `/stop-zones/recommendations` | GET | AdminOverview ×2 dirs (**mount**), AdminDemandHotspots (zones tab), StopZoneManagement ×2 | mount | High (already one bulk query, plus an O(zones × points) Python scan) | no | yes, until publish or new trips | **med: Overview fetches both directions just to show two counts** | P1 |
 | `/admin/action-items` | GET | `StopZoneManagement.jsx:38` (`/admin/zones`) | mount | **N+1 nested**: one bbox query per (zone × day × trip) (`stop_zone_routes.py:687`) | no | yes | low | **P0 (DB)** |
 | `/api/clusters/ml-status` | GET | AdminResearch | mount | none (file read) | no | yes | low | – |
 | `/api/clusters/ml-random-forest` | POST | wrapper only, **no caller** | – | High | no | no | – | – |
@@ -113,7 +113,7 @@ Walking the admin pages Overview → Map → Demand → Trips → Research:
 - `AdminEvaluate.jsx`, `AdminPipeline.jsx` and `AdminSensitivity.jsx` re-fetch on every trip-select change with **no `cancelled` flag and no abort**. Selecting trip A, then B, can show A's result under B.
   - These are 5–20/min endpoints, so stepping through trips also hits the 429s.
 - `AnalyticsEngine.runAnalysis` has no request token either. Clicking Analyze for A, then B, can land A last.
-- `StopZoneMap.jsx` has a `dead` flag (safe) but doesn't abort, so the superseded request still runs on the server.
+- `PassengerStopMap.jsx` has a `dead` flag (safe) but doesn't abort, so the superseded request still runs on the server.
 - The pages that use `let cancelled` (the corridor hook, Overview, Map, Export) are safe from stale writes but still let the superseded request finish on the server.
 
 ### 4.4 Debouncing
@@ -159,7 +159,7 @@ Principle: fix measured or traced bottlenecks only. **No new dependencies.** Rea
 | P0-4 | **TripMap: run-all depends only on `tripId`.** Fetch `/logs?quality=all` once and filter in memory. | `TripMap.jsx` | Stops re-running DBSCAN on a display toggle. |
 | P0-5 | **Stale guards and abort** on Evaluate, Pipeline, Sensitivity and AnalyticsEngine runs. | 4 pages, `api.js` (`signal` passthrough) | Fixes the wrong-result-shown race. |
 | P0-6 | **`/admin/action-items`: load each trip's logs once** (the same bulk pattern `recommendations` already uses). | `stop_zone_routes.py` | Removes the zone × day × trip query explosion. The output must be identical; prove it with an equivalence test. |
-| P0-7 | **`/public/route/{id}`: one query for the latest log of every active trip** (`DISTINCT ON` / window function), plus a 3 s shared in-process cache. Pause polling while the tab is hidden. | `main.py`, `PublicDashboard.jsx` | Most frequent request in the system, and it is N+1. |
+| P0-7 | **`/public/route/{id}`: one query for the latest log of every active trip** (`DISTINCT ON` / window function), plus a 3 s shared in-process cache. Pause polling while the tab is hidden. | `main.py`, `PassengerPage.jsx` | Most frequent request in the system, and it is N+1. |
 
 ### P1: shared caching, consistency, timeouts
 

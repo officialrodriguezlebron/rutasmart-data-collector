@@ -17,7 +17,7 @@ from app.models.trip import Trip, TripStatusEnum
 from app.models.gps_log import GPSLog, GPSQualityEnum
 from app.models.user import User
 from app.models.published_stop_zone import PublishedStopZone
-from app.routes.stop_zone_routes import router as stop_zone_router, _nearest_gt_banded
+from app.routes.stop_zone_routes import router as stop_zone_router, _canonical_zone_labels
 from app.routes.auth_routes import router as auth_router
 from app.routes.trip_routes import router as trip_router
 from app.routes.gps_routes import router as gps_router
@@ -340,7 +340,8 @@ def get_system_stats(db: Session = Depends(get_db)):
     def _stop_card(zone):
         if not zone:
             return None
-        display_name, _ = _nearest_gt_banded(float(zone.lat), float(zone.lon))
+        # The same verified-stop naming as every map (never the evaluation list).
+        display_name = _canonical_zone_labels([(float(zone.lat), float(zone.lon))], zone.direction)[0]["display_name"]
         return {
             "name":        display_name,
             "direction":   zone.direction,

@@ -1,5 +1,5 @@
 /**
- * Passenger-facing wording for published stop zones (StopZoneMap).
+ * Passenger-facing wording for published stop zones (PassengerStopMap).
  *
  * A stop zone is where recorded jeepneys' GPS shows them dwelling. That is an
  * observed vehicle stop, not a measured boarding, alighting or passenger

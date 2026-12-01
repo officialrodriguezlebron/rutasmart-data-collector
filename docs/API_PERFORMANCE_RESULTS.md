@@ -75,7 +75,7 @@ Live points are still sent one at a time, once per 3 s, through the unchanged `P
 - **Overview** reads the shared `useCorridorAnalytics` hook. Trip selection moved to `utils/corridorSelection.js`, and the hook and Overview now use that single definition.
 - **`/admin/trips`** is shared through `utils/sharedRequest.js`, with 30 s reuse. Explicit Refresh forces a re-read, and delete or import drops the shared copy.
 - **TripMap** fetches `quality=all` once per trip and filters in the browser (`utils/logQuality.js`).
-- **PublicDashboard** polls through `utils/visibilityPoller.js`.
+- **PassengerPage** polls through `utils/visibilityPoller.js`.
 - **`package.json`** gained `"test": "node --test \"src/**/*.test.js\""`. No dependency was added.
 
 ## Behaviour questions you asked
