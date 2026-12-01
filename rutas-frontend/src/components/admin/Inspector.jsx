@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import {
-  TIME_WINDOWS, DIRECTION_LABEL, fmtDay, fmtPct, scopedPath,
+  TIME_WINDOWS, DIRECTION_LABEL, fmtDay, fmtPct, scopedPath, stretchPlaces, stretchFacts,
 } from "../../utils/serviceScope";
 import { capacityStatus, METRIC_TEXT } from "./definitions";
 
@@ -145,6 +145,20 @@ export function AttentionList({ items, emptyText, scope }) {
             <h3 className="rs-attn-title">{it.title}</h3>
           </div>
           <p className="rs-attn-body">{it.body}</p>
+          {it.where !== undefined && (
+            it.where === null ? <p className="rs-attn-scope">Finding where on the route…</p>
+              : it.where.length === 0
+                ? <p className="rs-attn-scope">No single stretch of road averaged above the seats: the load was spread along the route.</p>
+                : (
+                  <ul className="rs-where" aria-label="Where on the route">
+                    {it.where.map((s) => (
+                      <li key={`${s.start_m}-${s.end_m}`}>
+                        <b>{stretchPlaces(s)}</b><span>{stretchFacts(s)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )
+          )}
           {it.scope && <p className="rs-attn-scope">Based on: {it.scope}</p>}
           <p className="rs-attn-action"><b>Possible follow-up:</b> {it.action}</p>
           {it.link && (

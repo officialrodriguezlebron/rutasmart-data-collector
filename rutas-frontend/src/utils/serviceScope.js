@@ -287,7 +287,26 @@ export function stopAreaFollowUp(f) {
  * observation, the number behind it, its scope, and a conditional follow-up.
  * Nothing is emitted when the evidence is too thin.
  */
-export function attentionItems(summary) {
+/** "Monumento → Recto LRT": a crowded stretch, end to end in travel order. */
+export const stretchPlaces = (s) => `${s.from_name} → ${s.to_name}`;
+
+/** "1.2 km · mean 112% of seats · 4 trips" */
+export function stretchFacts(s) {
+  const len = s.length_m >= 1000 ? `${(s.length_m / 1000).toFixed(1)} km` : `${Math.round(s.length_m)} m`;
+  return `${len} · mean ${Math.round(s.mean_load_factor_pct)}% of seats · ${plural(s.trips, "trip")}`;
+}
+
+/** Crowded stretches of one window, longest first (input is per direction). */
+export const stretchesFor = (stretches, window) =>
+  (stretches ?? []).filter((s) => s.window === window).sort((a, b) => b.length_m - a.length_m);
+
+/**
+ * Attention items for a summary. `stretchesByDir` (optional) maps a
+ * direction to its stop-areas `crowded_stretches`; when given, crowding
+ * items say WHERE (place to place). A direction that is missing from the map
+ * is still loading: its items carry where = null.
+ */
+export function attentionItems(summary, stretchesByDir = {}) {
   if (!summary) return [];
   const items = [];
   const totalTrips = summary.totals?.trips ?? 0;
@@ -305,10 +324,14 @@ export function attentionItems(summary) {
     if (w.direction === "ALL" || w.trips < MIN_TRIPS_FOR_FINDING || w.mean_load_factor_pct == null) continue;
     const dirTrips = summary.by_direction?.[w.direction]?.trips;
     const scope = `${w.trips}${dirTrips ? ` of ${dirTrips}` : ""} eligible ${DIRECTION_LABEL[w.direction]} trips had readings in ${windowLabel(w.window)}, this selection only — not a franchise-wide rate`;
+    const known = stretchesByDir[w.direction];
+    const where = known === undefined ? null : stretchesFor(known, w.window);
+    const at = where?.length ? `: ${stretchPlaces(where[0])}` : "";
     if (w.mean_load_factor_pct > 100) {
       items.push({
         tone: "attention",
-        title: `Above seated capacity on average: ${w.window}, ${DIRECTION_LABEL[w.direction]}`,
+        where,
+        title: `Above seated capacity on average: ${w.window}, ${DIRECTION_LABEL[w.direction]}${at}`,
         body: `Mean recorded occupancy was ${w.mean_load_factor_pct.toFixed(0)}% of recorded seats; ${w.above_capacity_pct?.toFixed(0)}% of readings were above the seats.`,
         scope,
         action: "Consider checking whether departure spacing in this window matches these loads.",
@@ -317,7 +340,8 @@ export function attentionItems(summary) {
     } else if (w.above_capacity_pct != null && w.above_capacity_pct >= 25) {
       items.push({
         tone: "watch",
-        title: `Often above seated capacity: ${w.window}, ${DIRECTION_LABEL[w.direction]}`,
+        where,
+        title: `Often above seated capacity: ${w.window}, ${DIRECTION_LABEL[w.direction]}${at}`,
         body: `${w.above_capacity_pct.toFixed(0)}% of readings recorded more passengers than seats (mean ${w.mean_load_factor_pct.toFixed(0)}% of seats).`,
         scope,
         action: "Watch this window; if it repeats on other days, review departure spacing.",

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useMap } from "react-leaflet";
 import {
   DIRECTIONS, DIRECTION_LABEL, TIME_WINDOWS, fmtDay, fmtPct, plural, peakWindow,
-  stopAreaSentence, stopAreaFollowUp,
+  stopAreaSentence, stopAreaFollowUp, stretchesFor, stretchPlaces, stretchFacts,
 } from "../../utils/serviceScope";
 import { capacityStatus } from "./definitions";
 import { LoadValue } from "./Inspector";
@@ -106,7 +106,7 @@ export function DayPicker({ days, loading, sel, title = "Which days?" }) {
  * Time windows as cards: the window name and its Manila time range are the
  * headline; the busiest window (peakWindow) is marked.
  */
-export function WindowCards({ summary, direction }) {
+export function WindowCards({ summary, direction, stretches }) {
   const rows = (summary?.windows ?? []).filter((w) => w.direction === direction);
   const peak = peakWindow(summary, direction)?.window;
   return (
@@ -115,6 +115,7 @@ export function WindowCards({ summary, direction }) {
         const r = rows.find((x) => x.window === w.name);
         const empty = !r || !r.readings;
         const isPeak = !empty && peak === w.name;
+        const where = stretchesFor(stretches, w.name);
         return (
           <li key={w.name} className={`rs-win${isPeak ? " is-peak" : ""}${empty ? " is-empty" : ""}`}>
             <div className="rs-win-head">
@@ -129,6 +130,15 @@ export function WindowCards({ summary, direction }) {
                 <div><dt>Readings above seats</dt><dd>{fmtPct(r.above_capacity_pct)}</dd></div>
                 <div><dt>Most aboard</dt><dd>{r.max_occupancy ?? "—"}</dd></div>
               </dl>
+            )}
+            {where.length > 0 && (
+              <ul className="rs-where" aria-label={`Above the seats in ${w.name}`}>
+                {where.map((s) => (
+                  <li key={`${s.start_m}-${s.end_m}`}>
+                    <b>Above seats: {stretchPlaces(s)}</b><span>{stretchFacts(s)}</span>
+                  </li>
+                ))}
+              </ul>
             )}
           </li>
         );

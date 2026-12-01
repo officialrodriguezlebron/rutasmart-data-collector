@@ -55,6 +55,7 @@ import numpy as np
 from app.analytics import route_display as rd
 from app.analytics.algorithms import run_dbscan
 from app.analytics.corridor import EARTH_RADIUS_M, haversine_m
+from app.analytics.service_summary import window_for_utc_hour
 
 EPS_M = 50.0          # per-trip stop detection: the study's defaults
 MIN_SAMPLES = 5
@@ -64,6 +65,9 @@ DIP_RATIO = 0.7       # ...and so are peaks whose separating dip is >= 70% of th
 BIN_M = 2.0
 OFF_ROUTE_M = 50.0    # stops farther than this from the route are grouped by location
 MAX_TRIPS = 150       # eligible trips per request; above this the request is refused
+CROWD_PCT = 100.0     # a stretch is "above seated capacity" when its mean load exceeds this
+STRETCH_MIN_M = 150.0 # shorter runs are left out (a few readings, not a stretch of road)
+STRETCH_GAP_SEGS = 1  # one quieter segment inside a run does not split it
 CHUNK = 25            # trips loaded per database round trip
 _CACHE_MAX = 1000     # compact per-trip entries (~35 KB each)
 
@@ -98,6 +102,7 @@ class Visit:
 class TripEvidence:
     visits: tuple
     segments: tuple      # (segment index, trip mean occupancy, max occupancy, readings)
+    window_loads: tuple = ()   # (time window, segment index, trip mean load % of seats, readings)
 
 
 _cache: "OrderedDict[tuple, TripEvidence]" = OrderedDict()
@@ -116,12 +121,77 @@ def trip_evidence(points: Sequence, trip_id: str, capacity: int, direction: str)
         for c in res["clusters"] if c.cluster_type != "MOVING"
     )
     segs: tuple = ()
+    loads: tuple = ()
     if direction in rd.ROUTES and points:
         matches = rd.match_track(points, direction)
         segs = tuple(
             (int(s["start_m"] // rd.SEGMENT_M), float(s["trip_mean_sum"]), int(s["max_occupancy"]), int(s["readings"]))
             for s in rd.demand_segments({trip_id: (points, matches)}, direction))
-    return TripEvidence(visits, segs)
+        if capacity and capacity > 0:
+            loads = window_load_segments(points, matches, capacity, direction)
+    return TripEvidence(visits, segs, loads)
+
+
+def window_load_segments(points: Sequence, matches: Sequence, capacity: int, direction: str) -> tuple:
+    """One trip's mean load (% of its recorded seats) per time window and
+    SEGMENT_M of route, POOR readings excluded (the same readings the route
+    heat uses). Window = Manila time of the reading."""
+    route = rd.ROUTES[direction]
+    last = int(route.length // rd.SEGMENT_M)
+    per: Dict[tuple, List[int]] = {}
+    for p, m in zip(points, matches):
+        if m.chainage is None or str(p.gps_quality_flag).upper() == "POOR":
+            continue
+        seg = min(int(m.chainage // rd.SEGMENT_M), last)
+        per.setdefault((window_for_utc_hour(p.timestamp.hour), seg), []).append(int(p.occupancy_count))
+    return tuple((w, seg, round(sum(v) / len(v) / capacity * 100, 3), len(v))
+                 for (w, seg), v in sorted(per.items()))
+
+
+def crowded_stretches(per_trip: Sequence[Sequence[tuple]], direction: str, min_trips: int = 2) -> List[dict]:
+    """Stretches of route where, in one time window, the load averaged over
+    trips was above seated capacity (> CROWD_PCT % of seats).
+
+    Each trip counts once per segment (its own mean there), so one slow trip
+    cannot outweigh the others. A segment needs readings from at least
+    `min_trips` trips. Neighbouring segments join into a stretch (a gap of up
+    to STRETCH_GAP_SEGS quieter segments is bridged); stretches shorter than
+    STRETCH_MIN_M are dropped. Longest first within each window."""
+    route = rd.ROUTES[direction]
+    acc: Dict[tuple, list] = {}
+    for segs in per_trip:
+        for w, seg, load, _n in segs:
+            a = acc.setdefault((w, seg), [0, 0.0])
+            a[0] += 1
+            a[1] += load
+    out: List[dict] = []
+    for w in sorted({k[0] for k in acc}):
+        hot = sorted((seg, a[1] / a[0], a[0]) for (ww, seg), a in acc.items()
+                     if ww == w and a[0] >= min_trips and a[1] / a[0] > CROWD_PCT)
+        runs: List[list] = []
+        for item in hot:
+            if runs and item[0] - runs[-1][-1][0] <= STRETCH_GAP_SEGS + 1:
+                runs[-1].append(item)
+            else:
+                runs.append([item])
+        for r in runs:
+            start = r[0][0] * rd.SEGMENT_M
+            end = min(route.length, (r[-1][0] + 1) * rd.SEGMENT_M)
+            if end - start < STRETCH_MIN_M:
+                continue
+            weight = sum(t for _s, _m, t in r)
+            a_lat, a_lon = route.point_at(start)
+            b_lat, b_lon = route.point_at(end)
+            out.append(dict(
+                window=w, start_m=round(start), end_m=round(end), length_m=round(end - start),
+                mean_load_factor_pct=round(sum(m * t for _s, m, t in r) / weight, 1),
+                peak_load_factor_pct=round(max(m for _s, m, _t in r), 1),
+                trips=max(t for _s, _m, t in r),
+                from_lat=round(a_lat, 6), from_lon=round(a_lon, 6),
+                to_lat=round(b_lat, 6), to_lon=round(b_lon, 6),
+            ))
+    out.sort(key=lambda s: (s["window"], -s["length_m"], s["start_m"]))
+    return out
 
 
 # ── grouping ──────────────────────────────────────────────────────────────────
@@ -279,5 +349,8 @@ def compute(trips: Sequence, versions: Dict[str, tuple], direction: str,
     return {
         "areas": build_areas(visits, meta, direction),
         "segments": combine_segments([evidence[t.trip_id].segments for t in trips], direction),
+        "crowded_stretches": (crowded_stretches([evidence[t.trip_id].window_loads for t in trips], direction,
+                                                min_trips=2 if len(trips) >= 2 else 1)
+                              if direction in rd.ROUTES else []),
         "trips_included": len(trips),
     }

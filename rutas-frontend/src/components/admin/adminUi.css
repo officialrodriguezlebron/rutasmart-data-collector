@@ -664,3 +664,12 @@ a.rs-btn { text-decoration: none; display: inline-block; }
 .rs-toolbar .rs-select { width: auto; flex: 0 0 auto; min-height: 44px; }
 .rs-win-stats div:first-child { grid-column: 1 / -1; }
 .rs-win-stats .rs-load { flex-wrap: wrap; white-space: normal; }
+
+/* Where on the route (crowded stretches, place to place). */
+.rs-where { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.rs-where li {
+  display: flex; flex-direction: column; gap: 1px; padding: 7px 10px; border-radius: 10px;
+  background: rgba(255, 69, 58, 0.10); border: 1px solid rgba(255, 69, 58, 0.35);
+}
+.rs-where b { font-size: 13.5px; color: var(--rs-text); font-weight: 650; }
+.rs-where span { font-size: 12px; color: var(--rs-on-critical); }

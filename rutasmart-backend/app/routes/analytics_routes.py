@@ -275,6 +275,20 @@ def _stop_area_version(db, date_from=None, date_to=None, direction=None, all_day
     return ("v1", trips_version(db, [t.trip_id for t in trips]))
 
 
+def _name_stretches(stretches: list, direction: str) -> list:
+    """Name both ends of each crowded stretch with the same labels as stop areas."""
+    from types import SimpleNamespace
+    if not stretches:
+        return []
+    ends = [SimpleNamespace(centroid_lat=s[f"{k}_lat"], centroid_lon=s[f"{k}_lon"])
+            for s in stretches for k in ("from", "to")]
+    names = _name_clusters(ends, direction)
+    out = []
+    for i, s in enumerate(stretches):
+        out.append({**s, "from_name": names[2 * i].display_name, "to_name": names[2 * i + 1].display_name})
+    return out
+
+
 @router.get("/stop-areas")
 # Per-trip results are cached and the work runs under the shared heavy-request
 # concurrency cap, so this uses the run-all limit (10/min), not the 5/min one:
@@ -331,6 +345,11 @@ def get_stop_areas(
         "segment_m": _rd.SEGMENT_M,
         "segments": res["segments"],
         "segments_metric": "each trip's mean occupancy per route segment, averaged over trips (POOR readings excluded)",
+        "crowded_stretches": _name_stretches(res.get("crowded_stretches", []), direction),
+        "crowded_stretches_metric": (
+            f"stretches of at least {round(sa.STRETCH_MIN_M)} m where, in one time window, each trip's mean load "
+            f"(% of its recorded seats) averaged over trips was above {round(sa.CROWD_PCT)}%; ends named by the "
+            "nearest verified stop or the road"),
     }
 
 

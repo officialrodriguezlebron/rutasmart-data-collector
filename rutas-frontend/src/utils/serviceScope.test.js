@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import {
   parseScope, scopeToParams, resolveScope, legacyRedirect, fmtPct, describeScope,
   attentionItems, stopAreaFindings, stopAreaSentence, summaryCsvRows, eligibleIdsFor,
-  manilaTime, TIME_WINDOWS, scopedPath, defaultRange, addDays, MAX_DAYS, peakWindow, requestErrorText, stopAreaLabel,
+  manilaTime, TIME_WINDOWS, scopedPath, defaultRange, addDays, MAX_DAYS, peakWindow, requestErrorText, stopAreaLabel, stretchPlaces, stretchFacts,
 } from "./serviceScope.js";
 import { capacityStatus } from "../components/admin/definitions.js";
 import { toCsv, csvCell } from "./csv.js";
@@ -133,6 +133,29 @@ test("attention items: crowding needs 3+ trips, cites its number and scope, foll
   assert.ok(items.some((i) => /Low recorded occupancy: Morning Peak/.test(i.title)));
   assert.ok(items.some((i) => /weak GPS/.test(i.title)));
   assert.ok(!items.some((i) => /Off-Peak/.test(i.title)));
+});
+
+test("crowding items say where on the route, place to place, once stretches are known", () => {
+  const s = {
+    totals: { trips: 6 },
+    by_direction: { "RECTO-MALANDAY": { trips: 6 } },
+    windows: [win("RECTO-MALANDAY", "Afternoon Peak", { trips: 5, readings: 900, mean_load_factor_pct: 118, above_capacity_pct: 70 })],
+    trips: [],
+  };
+  const st = (o) => ({ window: "Afternoon Peak", start_m: 0, end_m: 600, length_m: 600, mean_load_factor_pct: 121.4,
+    trips: 5, from_name: "Recto LRT", to_name: "Near Blumentritt", ...o });
+  const loading = attentionItems(s);                               // stretches not known yet
+  assert.equal(loading[0].where, null);
+  assert.equal(loading[0].title, "Above seated capacity on average: Afternoon Peak, Recto → Malanday");
+  const known = attentionItems(s, { "RECTO-MALANDAY": [
+    st({}), st({ start_m: 2000, end_m: 3400, length_m: 1400, from_name: "Monumento", to_name: "Malanday" }),
+    st({ window: "Midday", from_name: "X", to_name: "Y" }),
+  ] });
+  assert.equal(known[0].title, "Above seated capacity on average: Afternoon Peak, Recto → Malanday: Monumento → Malanday");
+  assert.deepEqual(known[0].where.map(stretchPlaces), ["Monumento → Malanday", "Recto LRT → Near Blumentritt"]);
+  assert.equal(stretchFacts(known[0].where[0]), "1.4 km · mean 121% of seats · 5 trips");
+  assert.equal(stretchFacts(known[0].where[1]), "600 m · mean 121% of seats · 5 trips");
+  assert.deepEqual(attentionItems(s, { "RECTO-MALANDAY": [] })[0].where, []);   // known: spread out, no stretch
 });
 
 // ── stop areas ───────────────────────────────────────────────────────────────

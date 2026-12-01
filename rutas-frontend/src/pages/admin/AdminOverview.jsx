@@ -86,7 +86,19 @@ export default function AdminOverview() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [summary, direction],
   );
-  const items = useMemo(() => attentionItems(summary), [summary]);
+  // Where crowding happened (place to place): the same stop-areas run per
+  // direction that Top stops uses (shared client cache, one request each).
+  const mr = useStopAreas(scope, dirs.includes("MALANDAY-RECTO") ? "MALANDAY-RECTO" : null, token);
+  const rm = useStopAreas(scope, dirs.includes("RECTO-MALANDAY") ? "RECTO-MALANDAY" : null, token);
+  const stretchesByDir = useMemo(() => {
+    const m = {};
+    if (mr.data) m["MALANDAY-RECTO"] = mr.data.crowded_stretches ?? [];
+    if (rm.data) m["RECTO-MALANDAY"] = rm.data.crowded_stretches ?? [];
+    if (mr.error) m["MALANDAY-RECTO"] = [];
+    if (rm.error) m["RECTO-MALANDAY"] = [];
+    return m;
+  }, [mr.data, rm.data, mr.error, rm.error]);
+  const items = useMemo(() => attentionItems(summary, stretchesByDir), [summary, stretchesByDir]);
 
   return (
     <div className="rs-app">

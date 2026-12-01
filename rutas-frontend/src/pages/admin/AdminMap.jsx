@@ -400,7 +400,7 @@ export default function AdminMap() {
 
           {tab === "windows" && (
             <TabPanel id="windows">
-              <WindowCards summary={summary} direction={direction} />
+              <WindowCards summary={summary} direction={direction} stretches={a.data?.crowded_stretches} />
               <p className="rs-card-note" style={{ marginTop: 8 }}>
                 Manila time. A window with fewer than 3 trips describes those trips only.
               </p>
