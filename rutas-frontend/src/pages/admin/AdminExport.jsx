@@ -1,22 +1,23 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import { exportTrip } from "../../services/api";
 import {
-  DIRECTION_LABEL, fmtDay, manilaTime, describeScope, summaryCsvRows, scopedPath,
+  DIRECTION_LABEL, fmtDay, manilaTime, plural, summaryCsvRows,
 } from "../../utils/serviceScope";
 import { downloadCsv } from "../../utils/csv";
 import {
-  AdminPageHeader, SectionHeader, EmptyState, ErrorState, SkeletonMetrics,
-  ScopeBar, useServiceScope,
+  EmptyState, ErrorState, SkeletonMetrics, DirectionSwitch, DayPicker,
+  useRefresh, useSummary, useDaySelection,
 } from "../../components/admin";
 import "../AdminDashboard.css";
 
 /**
  * Export Data.
  *
- * 1. Route summary (CSV) for the selected days and direction: built from
- *    the same GET /analytics/service-summary response the inspector pages
- *    render, so its labels, time zone, filters and totals match the screen.
+ * Days are chosen from the recorded service days (all by default), with a
+ * direction or both.
+ * 1. Route summary (CSV) for those days and direction: built from the same
+ *    GET /analytics/service-summary response the inspector pages render, so
+ *    its labels, time zone, filters and totals match the screen.
  * 2. Per-trip readings (CSV), unchanged: GET /trip/export/{trip_id}, the
  *    backend-processed record with each reading's GPS quality and
  *    over-capacity flags. Its time columns are UTC, written as ISO 8601
@@ -25,13 +26,20 @@ import "../AdminDashboard.css";
  * they describe.
  */
 export default function AdminExport() {
-  const { scope, setScope, availableDays, summary, error, loading, reload } =
-    useServiceScope({ allowAll: true, spanDays: 92 });
+  const [token, reload] = useRefresh();
+  const sel = useDaySelection({ allowAll: true, defaultDirection: "ALL" });
+  const { direction, scope, rangeText, from, to } = sel;
+  const all = useSummary({ allDays: true, direction: "ALL" }, token);
+  const days = all.data?.available_days ?? [];
+  const res = useSummary({ ...scope, direction }, token);
+  const summary = res.data;
+  const error = all.error || res.error;
   const [busy, setBusy] = useState(null);
   const [failed, setFailed] = useState(null);
 
-  const scopeText = describeScope(scope);
+  const scopeText = `${rangeText} · ${DIRECTION_LABEL[direction]}`;
   const completed = (summary?.trips ?? []).filter((t) => t.status === "COMPLETED");
+  const fileScope = from ? `${from}_${to}` : "all-dates";
 
   const download = (t) => {
     setBusy(t.trip_id);
@@ -51,91 +59,73 @@ export default function AdminExport() {
       .finally(() => setBusy(null));
   };
 
-  const fileScope = `${scope.dateFrom}_${scope.dateTo}`;
-
   return (
-    <div>
-      <AdminPageHeader
-        title="Export Data"
-        subtitle="Download the route summary shown on the inspector pages, or one trip's recorded readings."
-        actions={<Link className="rs-btn" to={scopedPath("/admin/overview", scope)}>Overview</Link>}
-      />
+    <div className="rs-app">
+      <div className="rs-app-head">
+        <h1>Export Data</h1>
+        <button type="button" className="rs-btn" onClick={reload} disabled={res.loading}>
+          {res.loading ? "Loading…" : "Refresh"}
+        </button>
+      </div>
 
-      <ScopeBar
-        scope={scope} setScope={setScope} availableDays={availableDays} summary={summary}
-        onRefresh={reload} refreshing={loading}
-      />
+      <div className="rs-card rs-card--tight">
+        <DayPicker days={days} loading={all.loading} sel={sel} title="Which days to export?" />
+        <div style={{ marginTop: 10 }}>
+          <DirectionSwitch value={direction} onChange={sel.setDirection} allowAll />
+        </div>
+      </div>
+
+      <p className="rs-app-line" role="status" aria-live="polite">
+        <strong>{scopeText}</strong>
+        {summary && ` · ${plural(completed.length, "completed trip")}`}
+      </p>
 
       {error && <ErrorState title="Data unavailable" body={error} onRetry={reload} />}
-      {loading && !error && <SkeletonMetrics count={2} />}
+      {res.loading && !error && <SkeletonMetrics count={2} />}
 
       {summary && (
         <>
-          <SectionHeader title="Route summary" note={scopeText} />
-          <div className="rs-panel">
-            <p className="rs-scope-rule" style={{ marginTop: 0 }}>
-              Totals, by direction, by time window and by service day, plus one row per trip with its data
-              quality and whether it was counted. Same figures and labels as Overview, Demand Hotspots and Trips;
-              times in Manila; empty windows written as “No observations”.
+          <section className="rs-card">
+            <h2 className="rs-card-title">Route summary</h2>
+            <p className="rs-card-note">
+              Totals, by direction, by time window and by service day, plus one row per trip with its data quality.
+              Same figures as the other pages; times in Manila.
             </p>
             <button
               type="button" className="rs-btn rs-btn--primary"
               disabled={summary.trips.length === 0}
-              onClick={() => downloadCsv(`rutasmart_route_summary_${fileScope}_${scope.direction}.csv`, summaryCsvRows(summary, scopeText))}
+              onClick={() => downloadCsv(`rutasmart_route_summary_${fileScope}_${direction}.csv`, summaryCsvRows(summary, scopeText))}
             >
               Download route summary (CSV)
             </button>
-          </div>
+          </section>
 
-          <SectionHeader title="Trip readings" note="One CSV per completed trip: every recorded reading." />
+          <h2 className="rs-card-title">Trip readings</h2>
+          <p className="rs-card-note">One CSV per completed trip: every recorded reading. Times in UTC (add 8 hours for Manila).</p>
           {failed && <div className="admin-msg error" role="alert" style={{ marginBottom: 12 }}>{failed}</div>}
           {completed.length === 0 ? (
             <EmptyState title="No completed trips in this selection" body="Only completed trips can be exported." />
           ) : (
-            <div className="rs-panel rs-panel--flush">
-              <div className="rs-tablewrap">
-                <table className="rs-table rs-table--readable">
-                  <caption className="rs-sr">Completed trips available for export</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">Service day</th>
-                      <th scope="col">Start (Manila)</th>
-                      <th scope="col">Direction</th>
-                      <th scope="col">Vehicle</th>
-                      <th scope="col" className="rs-num">Readings</th>
-                      <th scope="col">Trip ID</th>
-                      <th scope="col"><span className="rs-sr">Download</span></th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {completed.map((t) => (
-                      <tr key={t.trip_id}>
-                        <td data-label="Service day">{fmtDay(t.service_day)}</td>
-                        <td data-label="Start (Manila)">{manilaTime(t.start_time)}</td>
-                        <td data-label="Direction">{DIRECTION_LABEL[t.direction] ?? t.direction}</td>
-                        <td data-label="Vehicle">{t.vehicle || "—"}</td>
-                        <td data-label="Readings" className="rs-num">{t.readings.toLocaleString()}</td>
-                        <td data-label="Trip ID" className="rs-muted" style={{ fontFamily: "var(--mono)", fontSize: 12 }}>{t.trip_id}</td>
-                        <td>
-                          <button type="button" className="rs-btn" onClick={() => download(t)}
-                            disabled={busy === t.trip_id || !t.readings}
-                            aria-label={`Download readings for trip ${t.trip_id}`}>
-                            {busy === t.trip_id ? "Exporting…" : "CSV"}
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <ul className="rs-list" aria-label="Completed trips available for export">
+              {completed.map((t) => (
+                <li key={t.trip_id} className="rs-item">
+                  <div className="rs-item-top">
+                    <span style={{ fontWeight: 650, color: "var(--rs-text)" }}>
+                      {fmtDay(t.service_day)} · {manilaTime(t.start_time)}
+                    </span>
+                    <button type="button" className="rs-btn" onClick={() => download(t)}
+                      disabled={busy === t.trip_id || !t.readings}
+                      aria-label={`Download readings for trip ${t.trip_id}`}>
+                      {busy === t.trip_id ? "Exporting…" : "CSV"}
+                    </button>
+                  </div>
+                  <p className="rs-item-meta">
+                    {DIRECTION_LABEL[t.direction] ?? t.direction} · {t.vehicle || "—"} · {t.readings.toLocaleString()} readings
+                  </p>
+                </li>
+              ))}
+            </ul>
           )}
-          <p className="rs-scope-rule" style={{ marginTop: 10 }}>
-            Trip-reading files list times in UTC, written with a trailing “Z” (for example 2026-11-05T01:00:00Z);
-            add 8 hours for Manila time. <code>occupancy_count</code> is passengers aboard at that reading, and{" "}
-            <code>gps_quality_flag</code> is GOOD (≤20 m), ACCEPTABLE (≤50 m) or POOR. These files are per trip,
-            so they are not limited by the date selection above beyond which trips are listed.
-          </p>
         </>
       )}
     </div>

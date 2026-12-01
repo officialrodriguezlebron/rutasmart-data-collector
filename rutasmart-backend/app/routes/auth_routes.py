@@ -39,6 +39,10 @@ from app.rate_limit import limiter  # one shared instance; see app/rate_limit.py
 
 ENV = os.getenv("ENV", "development").lower()
 
+# Admin accounts are shown and issued under one neutral name, never a
+# person's name: the name travels in every session token and on screen.
+ADMIN_DISPLAY_NAME = "Ruta Admin"
+
 
 def make_token(user: User) -> str:
     """Issue a signed session token for an authenticated user.
@@ -75,8 +79,15 @@ def login_admin(
     if not user.verify_password(body.password):
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
+    changed = False
     if user.needs_password_rehash():
         user.set_password(body.password)
+        changed = True
+    if user.display_name != ADMIN_DISPLAY_NAME:
+        # Replace a stored personal name the first time this admin signs in.
+        user.display_name = ADMIN_DISPLAY_NAME
+        changed = True
+    if changed:
         db.commit()
 
     return LoginResponse(

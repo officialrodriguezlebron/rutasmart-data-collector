@@ -34,10 +34,10 @@ const SCOPE_KEYS = ["date", "from", "to", "dir"];
 export default function AdminShell() {
   const navigate = useNavigate();
   const location = useLocation();
-  const user = authService.getUser();
-
-  const initials = (user?.display_name || "A")
-    .split(" ").map((n) => n[0]).join("").slice(0, 2).toUpperCase();
+  // Admin sessions are shown under one neutral name, never a person's name
+  // (the backend issues the same name: auth_routes.ADMIN_DISPLAY_NAME).
+  const adminName = "Ruta Admin";
+  const initials = "RA";
 
   const cur = new URLSearchParams(location.search);
   const scoped = new URLSearchParams();
@@ -67,7 +67,7 @@ export default function AdminShell() {
         <div className="admin-user-info">
           <div className="admin-user-avatar">{initials}</div>
           <div>
-            <div className="admin-user-name">{user?.display_name || "Admin"}</div>
+            <div className="admin-user-name">{adminName}</div>
             <div className="admin-user-role">Administrator</div>
           </div>
         </div>

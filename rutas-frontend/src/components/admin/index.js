@@ -17,5 +17,7 @@ export {
   HowCalculated, LoadValue, WindowTable, DailyTable, AttentionList,
 } from "./Inspector";
 export { default as LoadFactorChart } from "./LoadFactorChart";
-export { Tabs, TabPanel, DirectionSwitch, MapAutoSize } from "./AppView";
-export { useRefresh, useSummary, useFitHeight } from "./useInspector";
+export {
+  Tabs, TabPanel, Segmented, DirectionSwitch, DayPicker, WindowCards, StopAreaRows, MapAutoSize,
+} from "./AppView";
+export { useRefresh, useSummary, useFitHeight, useDaySelection } from "./useInspector";

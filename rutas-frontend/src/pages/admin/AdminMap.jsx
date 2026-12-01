@@ -10,14 +10,15 @@ import { hotspotLabel, HOTSPOT_LABEL_TONE } from "../../utils/adminFormatters";
 import { ROUTE_HEAT_OPTIONS, hotspotOutline, markerKind, markerPosition, segmentHeat } from "../../utils/mapPresentation";
 import {
   DIRECTIONS, DIRECTION_LABEL, fmtDay, fmtPct, plural, windowLabel, manilaTime,
-  stopAreaFindings, stopAreaLabel, stopAreaSentence, stopAreaFollowUp, TIME_WINDOWS,
+  stopAreaFindings, stopAreaLabel, stopAreaSentence,
 } from "../../utils/serviceScope";
+import { viewStopAreas } from "../../utils/stopAreaView";
 import { downloadCsv } from "../../utils/csv";
 import HeatLayer from "../../components/map/HeatLayer";
 import {
-  EmptyState, ErrorState, SkeletonMetrics, capacityStatus,
-  useStopAreas, WindowTable, DailyTable, LoadValue,
-  Tabs, TabPanel, DirectionSwitch, MapAutoSize, useRefresh, useSummary, useFitHeight,
+  EmptyState, ErrorState, SkeletonMetrics, capacityStatus, useStopAreas,
+  Tabs, TabPanel, Segmented, DirectionSwitch, WindowCards, StopAreaRows, MapAutoSize,
+  useRefresh, useSummary, useFitHeight,
 } from "../../components/admin";
 import "../AdminDashboard.css";
 import "./AdminMap.css";
@@ -30,9 +31,10 @@ import "./AdminMap.css";
  * directions stop at different places, so stop areas are never merged across
  * them.
  *
- * Four tabs over one response set: Map (stop areas + route heat), Findings
- * (stop areas ranked by distinct trips), Time windows (reading-weighted mean
- * occupancy by window) and Day by day.
+ * Three tabs over one response set: Map (stop areas + route heat), Findings
+ * (stop areas ranked by distinct trips or by load, verified / inferred) and
+ * Time windows (reading-weighted mean occupancy by window, the Manila time
+ * range as the headline).
  *
  * The app records the passenger count aboard, not boardings, so stop areas
  * are places vehicles of distinct trips stopped and the colour is their mean
@@ -52,7 +54,6 @@ const TABS = [
   { id: "map", label: "Map" },
   { id: "findings", label: "Findings" },
   { id: "windows", label: "Time windows" },
-  { id: "days", label: "Day by day" },
 ];
 
 function BoundsFitter({ points }) {
@@ -122,6 +123,8 @@ export default function AdminMap() {
   const [selectedId, setSelectedId] = useState(null);
   const [mapZoom, setMapZoom] = useState(13);
   const [mapRef, mapHeight] = useFitHeight(40, 280);
+  const [kind, setKind] = useState("all");
+  const [sort, setSort] = useState("trips");
 
   // Stop areas + heat for EVERY eligible trip of this direction in the scope.
   const a = useStopAreas(scope, direction, token);
@@ -147,6 +150,8 @@ export default function AdminMap() {
       every eligible trip — not GPS reading density. Same response as the
       stop areas. */
   const heat = useMemo(() => segmentHeat(a.segments, mapZoom), [a.segments, mapZoom]);
+  const listed = useMemo(() => viewStopAreas(findings, { kind, sort }), [findings, kind, sort]);
+  const verifiedCount = findings.filter((f) => f.verified).length;
 
   const scopeText = trip ? `Trip ${tripOption(trip)}` : `All trips · ${DIRECTION_LABEL[direction]}`;
   const showOnMap = (c) => {
@@ -356,70 +361,49 @@ export default function AdminMap() {
 
           {tab === "findings" && (
             <TabPanel id="findings">
-              <div className="rs-row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
-                <p className="rs-card-note" style={{ margin: 0 }}>Ranked by trips that stopped, of {dirTrips}.</p>
+              <div className="rs-toolbar">
+                <Segmented label="Show" value={kind} onChange={setKind} options={[
+                  { id: "all", label: "All", count: findings.length },
+                  { id: "verified", label: "Verified", count: verifiedCount },
+                  { id: "inferred", label: "Inferred", count: findings.length - verifiedCount },
+                ]} />
+                <label className="rs-sr" htmlFor="hs-sort">Order</label>
+                <select id="hs-sort" className="rs-select" value={sort} onChange={(e) => setSort(e.target.value)}>
+                  <option value="trips">Most trips</option>
+                  <option value="load">Fullest</option>
+                </select>
                 <button type="button" className="rs-btn" onClick={exportCsv} disabled={!a.data}
                   title={a.data ? undefined : "Available once stop areas are computed"}>
-                  Download CSV
+                  CSV
                 </button>
               </div>
               {a.error ? (
                 <p className="rs-thin" role="alert" style={{ whiteSpace: "normal" }}>
-                  Stop areas were not computed: {a.error} The Time windows and Day by day tabs are unaffected.
+                  Stop areas were not computed: {a.error} The Time windows tab is unaffected.
                 </p>
               ) : mapLoading ? (
                 <p className="rs-muted">Finding stop areas…</p>
               ) : findings.length === 0 ? (
                 <p className="rs-muted">No repeated stop areas were found for these trips.</p>
+              ) : listed.length === 0 ? (
+                <p className="rs-muted">None of this kind.</p>
               ) : (
-                <ol className="rs-list">
-                  {findings.map((f, i) => {
-                    const c = f.cluster;
-                    return (
-                      <li key={c.cluster_id} className="rs-item">
-                        <div className="rs-item-top">
-                          <button type="button" className="rs-item-name"
-                            onClick={() => showOnMap(c)}
-                            aria-label={`Show ${f.label.text} on the map`}>
-                            {i + 1}. {f.label.text}
-                          </button>
-                          <span className={`rs-item-kind${f.verified ? "" : " rs-item-kind--inferred"}`}>
-                            {f.verified ? "Verified stop" : "Inferred"}
-                          </span>
-                        </div>
-                        <p className="rs-item-meta">{stopAreaSentence(f, dirTrips)}</p>
-                        <p className="rs-item-meta">
-                          {f.vehicles != null ? `${plural(f.vehicles, "vehicle")} · ` : ""}
-                          {f.visits != null ? `${plural(f.visits, "stop visit")} · ` : ""}
-                          mean occupancy <LoadValue pct={f.meanLoad} />
-                        </p>
-                        {f.caveats.map((t) => <p key={t} className="rs-item-note">{t}</p>)}
-                        <p className="rs-item-meta"><b>Follow-up:</b> {stopAreaFollowUp(f)}</p>
-                      </li>
-                    );
-                  })}
-                </ol>
+                <>
+                  <p className="rs-card-note">
+                    Bar: share of the {dirTrips} trips that stopped there. Number colour: mean load. Tap a row for details.
+                  </p>
+                  <StopAreaRows findings={listed} dirTrips={dirTrips} onShow={(f) => showOnMap(f.cluster)} />
+                </>
               )}
             </TabPanel>
           )}
 
           {tab === "windows" && (
             <TabPanel id="windows">
-              <div className="rs-panel rs-panel--flush">
-                <WindowTable summary={summary} directions={[direction]} />
-              </div>
+              <WindowCards summary={summary} direction={direction} />
               <p className="rs-card-note" style={{ marginTop: 8 }}>
-                Manila time: {TIME_WINDOWS.map((w) => `${w.name} ${w.range}`).join(" · ")}.
-                A window with fewer than 3 trips describes those trips only.
+                Manila time. A window with fewer than 3 trips describes those trips only.
               </p>
-            </TabPanel>
-          )}
-
-          {tab === "days" && (
-            <TabPanel id="days">
-              {(summary.days ?? []).length === 0
-                ? <p className="rs-muted">No service days in this selection.</p>
-                : <div className="rs-panel rs-panel--flush"><DailyTable summary={summary} /></div>}
             </TabPanel>
           )}
         </>

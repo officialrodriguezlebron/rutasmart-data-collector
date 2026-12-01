@@ -1,40 +1,38 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { hotspotLabel } from "../../utils/adminFormatters";
 import {
-  DIRECTIONS, DIRECTION_LABEL, fmtPct, plural, windowLabel, scopedPath,
-  attentionItems, peakWindow, stopAreaFindings, stopAreaLabel, stopAreaSentence, isSingleDay,
+  DIRECTIONS, DIRECTION_LABEL, fmtPct, plural, WINDOW_RANGE,
+  attentionItems, peakWindow, stopAreaFindings, stopAreaLabel,
 } from "../../utils/serviceScope";
 import {
-  AdminPageHeader, SectionHeader, EmptyState, ErrorState, SkeletonMetrics,
-  ScopeBar, useServiceScope, useStopAreas, AttentionList, HowCalculated, LoadValue,
+  EmptyState, ErrorState, SkeletonMetrics, useStopAreas, AttentionList, LoadValue,
+  Tabs, TabPanel, DirectionSwitch, DayPicker, StopAreaRows,
+  useRefresh, useSummary, useDaySelection,
 } from "../../components/admin";
 import "../AdminDashboard.css";
 
 /**
  * Overview: "What happened on the route?"
  *
- * A short summary of the selected service day(s), for completed trips only,
- * that links to the page holding the evidence. It does not repeat the
- * Hotspots, Trips or Stop Zones tables.
- *
- * Every figure comes from GET /analytics/service-summary for the scope in
- * the URL (the same response Demand Hotspots, Trips and Stop Zones read),
- * and the busiest stop areas from the shared merged-run cache for the same
- * eligible trips, one direction at a time.
+ * A short summary of the chosen service days (all recorded days by default),
+ * completed trips only, that links to the page holding the evidence.
+ * Every figure comes from GET /analytics/service-summary for that scope (the
+ * same response Demand Hotspots, Trips and Stop Zones read), and the top stop
+ * areas from GET /analytics/stop-areas for the same eligible trips, one
+ * direction at a time.
  *
  * The app records the passenger count aboard, not boardings or alightings,
  * so this page reports occupancy and says so. It never sums occupancy
  * snapshots into passenger totals.
  */
 
-function Kpi({ label, value, sub, children }) {
+function Tile({ label, value, sub }) {
   return (
-    <div className="rs-kpi">
-      <div className="rs-kpi-label">{label}</div>
-      <div className="rs-kpi-value">{value}</div>
-      {sub && <div className="rs-kpi-sub">{sub}</div>}
-      {children}
+    <div className="rs-tile">
+      <div className="rs-tile-label">{label}</div>
+      <div className="rs-tile-value">{value}</div>
+      {sub && <div className="rs-tile-sub">{sub}</div>}
     </div>
   );
 }
@@ -47,155 +45,138 @@ function TopStopAreas({ summary, direction, scope, token }) {
     () => stopAreaFindings(s.areas, {
       directionTrips: dirTrips,
       labelOf: (c) => stopAreaLabel(hotspotLabel(c.canonical_stop_match, c)),
-    }).slice(0, 3),
+    }).slice(0, 5),
     [s.areas, dirTrips],
   );
   if (dirTrips === 0) return null;
   return (
-    <div className="rs-panel">
-      <h3 className="rs-panel-title">{DIRECTION_LABEL[direction]}</h3>
+    <section className="rs-card">
+      <h2 className="rs-card-title">{DIRECTION_LABEL[direction]}</h2>
       {s.loading && <p className="rs-muted">Finding stop areas…</p>}
       {s.error && <p className="rs-muted">{s.error}</p>}
       {!s.loading && !s.error && findings.length === 0 && (
         <p className="rs-muted">No repeated stop areas were found for these trips.</p>
       )}
-      {findings.length > 0 && (
-        <ol className="rs-toplist">
-          {findings.map((f) => (
-            <li key={f.cluster.cluster_id}>
-              <span>{stopAreaSentence(f, dirTrips)}</span>
-              {!f.strong && <span className="rs-thin"> · few trips</span>}
-              {!f.verified && <span className="rs-muted"> · inferred location</span>}
-            </li>
-          ))}
-        </ol>
-      )}
-      <Link className="rs-attn-link" to={scopedPath("/admin/map", { ...scope, direction })}>
-        Investigate on Demand Hotspots →
-      </Link>
-    </div>
+      {findings.length > 0 && <StopAreaRows findings={findings} dirTrips={dirTrips} />}
+      <Link className="rs-attn-link" to={`/admin/map?dir=${direction}`}>All stop areas on Demand Hotspots →</Link>
+    </section>
   );
 }
 
 export default function AdminOverview() {
-  const { scope, setScope, availableDays, summary, error, loading, noDays, reload, token } =
-    useServiceScope({ allowAll: true });
+  const [token, reload] = useRefresh();
+  const [tab, setTab] = useState("summary");
+  const sel = useDaySelection({ allowAll: true, defaultDirection: "ALL" });
+  const { direction, scope, rangeText } = sel;
+
+  const all = useSummary({ allDays: true, direction: "ALL" }, token);
+  const days = all.data?.available_days ?? [];
+  const res = useSummary({ ...scope, direction }, token);
+  const summary = res.data;
+  const loading = res.loading;
+  const error = all.error || res.error;
+  const noDays = all.data && days.length === 0;
 
   const t = summary?.totals;
-  const dirs = DIRECTIONS.filter((d) => scope.direction === "ALL" || scope.direction === d);
+  const dirs = DIRECTIONS.filter((d) => direction === "ALL" || direction === d);
 
   /** Busiest window per direction (highest reading-weighted mean load). */
   const peaks = useMemo(
     () => dirs.map((d) => ({ d, w: peakWindow(summary, d) })).filter((x) => x.w),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [summary, scope.direction],
+    [summary, direction],
   );
   const items = useMemo(() => attentionItems(summary), [summary]);
-  const days = summary?.scope?.service_days?.length ?? 0;
 
   return (
-    <div>
-      <AdminPageHeader
-        title="Overview"
-        subtitle="What happened on the Malanday–Recto route in the selected days, from completed trips."
-      />
+    <div className="rs-app">
+      <div className="rs-app-head">
+        <h1>Overview</h1>
+        <button type="button" className="rs-btn" onClick={reload} disabled={loading}>
+          {loading ? "Loading…" : "Refresh"}
+        </button>
+      </div>
 
-      <ScopeBar
-        scope={scope} setScope={setScope} availableDays={availableDays}
-        summary={summary} onRefresh={reload} refreshing={loading}
-      />
+      <div className="rs-card rs-card--tight">
+        <DayPicker days={days} loading={all.loading} sel={sel} />
+        <div style={{ marginTop: 10 }}>
+          <DirectionSwitch value={direction} onChange={sel.setDirection} allowAll />
+        </div>
+      </div>
+
+      <p className="rs-app-line" role="status" aria-live="polite">
+        <strong>{rangeText} · {DIRECTION_LABEL[direction]}</strong>
+        {summary && ` · ${plural(t.trips, "eligible trip")}`}
+      </p>
 
       {error && <ErrorState title="Summary unavailable" body={error} onRetry={reload} />}
-
       {noDays && (
-        <EmptyState
-          title="No completed trips recorded yet"
-          body="Figures appear after a conductor completes a trip recording."
-        />
+        <EmptyState title="No completed trips recorded yet" body="Figures appear after a conductor completes a trip recording." />
       )}
-
       {loading && !error && !noDays && <SkeletonMetrics count={4} />}
-
-      {summary && t.trips === 0 && (
+      {summary && t.trips === 0 && !noDays && (
         <EmptyState
           title="No recorded trips for this selection"
-          body={"No eligible completed trips were recorded for these days and direction. " +
-            "That means no data, not zero passengers. Pick another day or direction."}
+          body="No eligible completed trips on these days in this direction. That means no data, not zero passengers."
         />
       )}
 
       {summary && t.trips > 0 && (
         <>
-          <div className="rs-kpis">
-            <Kpi
-              label="Trips observed"
-              value={t.trips}
-              sub={dirs.map((d) => `${DIRECTION_LABEL[d]}: ${summary.by_direction[d]?.trips ?? 0}`).join(" · ")}
-            />
-            <Kpi
-              label="Vehicles represented"
-              value={t.vehicles}
-              sub={`Distinct jeepney codes across ${plural(t.trips, "trip")}`}
-            />
-            <Kpi
-              label="Mean occupancy (load factor)"
-              value={<LoadValue pct={t.mean_load_factor_pct} />}
-              sub={`Recorded passengers aboard as % of each trip's recorded seats, averaged over ${t.readings.toLocaleString()} readings (each reading counts once). Highest single count: ${t.max_occupancy}.`}
-            />
-            <Kpi
-              label="Readings above seated capacity"
-              value={fmtPct(t.above_capacity_pct)}
-              sub="Share of readings that recorded more passengers aboard than the trip's recorded seats"
-            />
-            <Kpi
-              label="Boardings and alightings"
-              value={<span className="rs-muted" style={{ fontSize: 16 }}>Not recorded</span>}
-              sub="The app records how many are aboard, not who got on or off. Occupancy is shown instead."
-            />
-          </div>
+          <Tabs label="Overview views" value={tab} onChange={setTab} tabs={[
+            { id: "summary", label: "Summary" },
+            { id: "attention", label: "Attention", count: items.length },
+            { id: "stops", label: "Top stops" },
+          ]} />
 
-          <SectionHeader
-            title="Busiest time window"
-            note="Per direction, the window with the highest mean recorded occupancy among windows with at least 3 trips (a thinner window is shown only if none has 3). Manila time."
-          />
-          <div className="rs-kpis">
-            {peaks.length === 0 && <p className="rs-muted">No time window has observations.</p>}
-            {peaks.map(({ d, w }) => (
-              <Kpi
-                key={d}
-                label={DIRECTION_LABEL[d]}
-                value={windowLabel(w.window)}
-                sub={`Mean ${fmtPct(w.mean_load_factor_pct)} of seats across ${plural(w.trips, "trip")} (${plural(w.vehicles, "vehicle")}).${w.trips < 3 ? " Few trips: describes these trips only." : ""}`}
-              >
-                <Link className="rs-attn-link" to={scopedPath("/admin/map", { ...scope, direction: d })}>
-                  All time windows →
-                </Link>
-              </Kpi>
-            ))}
-          </div>
+          {tab === "summary" && (
+            <TabPanel id="summary">
+              <div className="rs-tiles">
+                <Tile label="Trips" value={t.trips}
+                  sub={dirs.map((d) => `${DIRECTION_LABEL[d]}: ${summary.by_direction[d]?.trips ?? 0}`).join(" · ")} />
+                <Tile label="Vehicles" value={t.vehicles} sub="Distinct jeepney codes" />
+                <Tile label="Mean load" value={<LoadValue pct={t.mean_load_factor_pct} />}
+                  sub={`Passengers aboard ÷ seats, over ${t.readings.toLocaleString()} readings. Most aboard: ${t.max_occupancy}.`} />
+                <Tile label="Readings above seats" value={fmtPct(t.above_capacity_pct)}
+                  sub="Share of readings with more aboard than seats" />
+              </div>
 
-          <SectionHeader
-            title="What needs attention"
-            note="Raised only when at least 3 trips support it. Three trips is a floor for mentioning a pattern, not evidence that it holds across the franchise. These are prompts to check, not instructions."
-          />
-          <AttentionList items={items} scope={scope} />
-
-          <SectionHeader
-            title="Where vehicles stopped most often"
-            note="Top stop areas by number of eligible trips that stopped there (all trips in this selection). A stop is not a counted boarding."
-          />
-          <div className="rs-grid-2">
-            {dirs.map((d) => <TopStopAreas key={d} summary={summary} direction={d} scope={scope} token={token} />)}
-          </div>
-
-          {!isSingleDay(scope) && days > 1 && (
-            <p className="rs-scope-rule" style={{ marginTop: 16 }}>
-              This selection covers {days} service days combined.{" "}
-              <Link className="rs-attn-link" to={scopedPath("/admin/map", scope)}>Compare the days →</Link>
-            </p>
+              <h2 className="rs-card-title">Busiest time window</h2>
+              {peaks.length === 0 && <p className="rs-muted">No time window has observations.</p>}
+              <ul className="rs-wins">
+                {peaks.map(({ d, w }) => (
+                  <li key={d} className="rs-win is-peak">
+                    <div className="rs-win-head">
+                      <span className="rs-win-time">{WINDOW_RANGE[w.window]}</span>
+                      <span className="rs-win-name">{w.window}</span>
+                    </div>
+                    <p className="rs-item-meta" style={{ margin: 0 }}>
+                      <b>{DIRECTION_LABEL[d]}</b> · mean {fmtPct(w.mean_load_factor_pct)} of seats ·{" "}
+                      {plural(w.trips, "trip")}{w.trips < 3 ? " (few trips)" : ""}
+                    </p>
+                    <Link className="rs-attn-link" to={`/admin/map?dir=${d}`}>All time windows →</Link>
+                  </li>
+                ))}
+              </ul>
+              <p className="rs-card-note" style={{ marginTop: 10 }}>
+                Boardings and alightings are not recorded: the app counts how many are aboard, so occupancy is shown instead.
+              </p>
+            </TabPanel>
           )}
 
-          <HowCalculated keys={["eligibility", "serviceDay", "reading", "occupancy", "loadFactor", "aggregation", "windows", "stopArea"]} />
+          {tab === "attention" && (
+            <TabPanel id="attention">
+              <p className="rs-card-note">Raised only when at least 3 trips support it. Prompts to check, not instructions.</p>
+              <AttentionList items={items} scope={{ direction }} />
+            </TabPanel>
+          )}
+
+          {tab === "stops" && (
+            <TabPanel id="stops">
+              <p className="rs-card-note">Where vehicles of the most trips stopped. A stop is not a counted boarding. Tap a row for details.</p>
+              {dirs.map((d) => <TopStopAreas key={d} summary={summary} direction={d} scope={scope} token={token} />)}
+            </TabPanel>
+          )}
         </>
       )}
     </div>

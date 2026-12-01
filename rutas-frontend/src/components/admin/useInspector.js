@@ -1,6 +1,9 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { useSearchParams } from "react-router-dom";
 import { getServiceSummary } from "../../services/api";
-import { requestErrorText as errorText } from "../../utils/serviceScope";
+import {
+  requestErrorText as errorText, DIRECTIONS, fmtDay, daysBetween, MAX_DAYS,
+} from "../../utils/serviceScope";
 
 /**
  * Refresh token for the app-style inspector pages: reload() bumps it, and
@@ -73,4 +76,46 @@ export function useFitHeight(reserve = 48, min = 260) {
     return () => { cancelAnimationFrame(frame); window.removeEventListener("resize", fit); };
   }, [node, reserve, min]);
   return [setNode, height];
+}
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Day and direction selection in the URL (?from, ?to, ?dir), shared by
+ * Overview, Stop Zones and Export. No dates = every recorded day.
+ * pickDay: tap a day for that day alone; with one day chosen, tap another
+ * to include the days between (up to MAX_DAYS).
+ */
+export function useDaySelection({ allowAll = false, defaultDirection = "MALANDAY-RECTO" } = {}) {
+  const [params, setParams] = useSearchParams();
+  const [hint, setHint] = useState(null);
+  const rawFrom = params.get("from") ?? "";
+  const rawTo = params.get("to") ?? "";
+  const from = DATE_RE.test(rawFrom) ? rawFrom : null;
+  const to = from && DATE_RE.test(rawTo) && rawTo >= from ? rawTo : from;
+  const rawDir = params.get("dir");
+  const direction = DIRECTIONS.includes(rawDir) || (allowAll && rawDir === "ALL") ? rawDir : defaultDirection;
+
+  const setQuery = useCallback((next) => {
+    const p = new URLSearchParams(params);
+    for (const [k, v] of Object.entries(next)) { if (v) p.set(k, v); else p.delete(k); }
+    p.delete("date");
+    setParams(p, { replace: true });
+  }, [params, setParams]);
+
+  const pickDay = (d) => {
+    if (from && from === to && d !== from) {
+      const [x, y] = d < from ? [d, from] : [from, d];
+      if (daysBetween(x, y) <= MAX_DAYS) { setHint(null); setQuery({ from: x, to: y }); return; }
+      setHint(`A range can cover at most ${MAX_DAYS} days. Showing ${fmtDay(d)} only.`);
+    } else setHint(null);
+    setQuery({ from: d, to: d });
+  };
+  const allDays = () => { setHint(null); setQuery({ from: null, to: null }); };
+  const setDirection = (d) => setQuery({ dir: d });
+  const inRange = (d) => Boolean(from) && d >= from && d <= to;
+  const scope = useMemo(() => (from ? { dateFrom: from, dateTo: to } : { allDays: true }), [from, to]);
+  const rangeText = !from ? "All dates" : from === to ? fmtDay(from) : `${fmtDay(from)} to ${fmtDay(to)}`;
+
+  return { from, to, direction, scope, rangeText, hint, pickDay, allDays, setDirection, inRange, setQuery };
 }

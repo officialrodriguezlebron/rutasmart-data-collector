@@ -1,5 +1,4 @@
 import { useState, useEffect, useMemo } from "react";
-import { useSearchParams } from "react-router-dom";
 import { MapContainer, TileLayer, CircleMarker, Polyline, Tooltip, useMap } from "react-leaflet";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
@@ -11,12 +10,13 @@ import { ROUTE_CENTER } from "../../data/routeGeometry";
 import { hotspotLabel, phtDateStr, zoneDisplayName } from "../../utils/adminFormatters";
 import { markerPosition } from "../../utils/mapPresentation";
 import {
-  DIRECTIONS, DIRECTION_LABEL, fmtDay, plural, windowLabel, daysBetween, MAX_DAYS,
-  stopAreaFindings, stopAreaLabel, MIN_TRIPS_FOR_FINDING,
+  DIRECTION_LABEL, plural, stopAreaFindings, stopAreaLabel, MIN_TRIPS_FOR_FINDING,
 } from "../../utils/serviceScope";
+import { viewStopAreas } from "../../utils/stopAreaView";
 import {
   EmptyState, ErrorState, SkeletonMetrics, capacityStatus, useStopAreas, LoadValue,
-  Tabs, TabPanel, DirectionSwitch, MapAutoSize, useRefresh, useSummary, useFitHeight,
+  Tabs, TabPanel, Segmented, DirectionSwitch, DayPicker, StopAreaRows, MapAutoSize,
+  useRefresh, useSummary, useFitHeight, useDaySelection,
 } from "../../components/admin";
 import "../AdminDashboard.css";
 
@@ -39,7 +39,6 @@ import "../AdminDashboard.css";
  */
 
 const ROUTE_ID = "MR-001";
-const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Fit the map to the stop areas; fly to one when it is picked from a list. */
 function FitView({ points, focus }) {
@@ -85,67 +84,26 @@ function PublishedZones({ direction, token }) {
   );
 }
 
-function AreaList({ rows, dirTrips, onPick }) {
-  return (
-    <ol className="rs-list">
-      {rows.map((f) => (
-        <li key={f.cluster.cluster_id} className="rs-item">
-          <button type="button" className="rs-item-name" onClick={() => onPick(f)}
-            aria-label={`Show ${f.label.text} on the map`}>{f.label.text}</button>
-          <p className="rs-item-meta">
-            <b>{f.trips ?? "—"} of {dirTrips} trips</b>
-            {f.vehicles != null && ` · ${plural(f.vehicles, "vehicle")}`}
-            {f.visits != null && ` · ${plural(f.visits, "stop visit")}`}
-          </p>
-          <p className="rs-item-meta">
-            {f.topWindow ? `Mostly ${windowLabel(f.topWindow.name)} · ` : ""}mean load <LoadValue pct={f.meanLoad} />
-          </p>
-          {f.caveats.length > 0 && <p className="rs-item-note">{f.caveats[0]}</p>}
-        </li>
-      ))}
-    </ol>
-  );
-}
-
 export default function AdminStopZones() {
-  const [params, setParams] = useSearchParams();
   const [token, reload] = useRefresh();
   const [tab, setTab] = useState("map");
   const [showPreview, setShowPreview] = useState(false);
   const [published, setPublished] = useState(null);
   const [pubToken, setPubToken] = useState(0);
   const [focus, setFocus] = useState(null);
-  const [hint, setHint] = useState(null);
   const [mapRef, mapHeight] = useFitHeight(40, 280);
+  const [kind, setKind] = useState("verified");
+  const [sort, setSort] = useState("trips");
 
-  const from = DATE_RE.test(params.get("from") ?? "") ? params.get("from") : null;
-  const to = DATE_RE.test(params.get("to") ?? "") && from && params.get("to") >= from ? params.get("to") : from;
-  const direction = DIRECTIONS.includes(params.get("dir")) ? params.get("dir") : "MALANDAY-RECTO";
+  const sel = useDaySelection({ defaultDirection: "MALANDAY-RECTO" });
+  const { direction, scope, rangeText } = sel;
 
   // Every recorded service day (completed trips), newest first.
   const all = useSummary({ allDays: true, direction: "ALL" }, token);
   const days = all.data?.available_days ?? [];
 
-  const scope = useMemo(() => (from ? { dateFrom: from, dateTo: to } : { allDays: true }), [from, to]);
   const s = useSummary({ ...scope, direction }, token);
   const summary = s.data;
-
-  const setQuery = (next) => {
-    const p = new URLSearchParams(params);
-    for (const [k, v] of Object.entries(next)) { if (v) p.set(k, v); else p.delete(k); }
-    setParams(p, { replace: true });
-  };
-  /** Tap a day for that day alone; with one day chosen, tap another to include the days between. */
-  const pickDay = (d) => {
-    setFocus(null);
-    if (from && from === to && d !== from) {
-      const [x, y] = d < from ? [d, from] : [from, d];
-      if (daysBetween(x, y) <= MAX_DAYS) { setHint(null); setQuery({ from: x, to: y }); return; }
-      setHint(`A range can cover at most ${MAX_DAYS} days. Showing ${fmtDay(d)} only.`);
-    } else setHint(null);
-    setQuery({ from: d, to: d });
-  };
-  const inRange = (d) => Boolean(from) && d >= from && d <= to;
 
   // Every eligible trip of this direction in the scope (GET /analytics/stop-areas).
   const a = useStopAreas(scope, direction, token);
@@ -157,13 +115,12 @@ export default function AdminStopZones() {
     directionTrips: dirTrips,
     labelOf: (c) => stopAreaLabel(hotspotLabel(c.canonical_stop_match, c)),
   }), [a.areas, dirTrips]);
-  const verified = findings.filter((f) => f.verified);
-  const inferred = findings.filter((f) => !f.verified);
+  const verifiedCount = findings.filter((f) => f.verified).length;
+  const listed = useMemo(() => viewStopAreas(findings, { kind, sort }), [findings, kind, sort]);
   const pick = (f) => { setFocus(f); setTab("map"); };
   const points = useMemo(() => findings.map((f) => markerPosition(f.cluster, "centroid_lat", "centroid_lon")), [findings]);
   const focusPos = useMemo(() => (focus ? markerPosition(focus.cluster, "centroid_lat", "centroid_lon") : null), [focus]);
 
-  const rangeText = !from ? "All dates" : from === to ? fmtDay(from) : `${fmtDay(from)} to ${fmtDay(to)}`;
   const error = all.error || s.error;
 
   return (
@@ -192,27 +149,13 @@ export default function AdminStopZones() {
       {tab === "map" && (
         <TabPanel id="map">
           <div className="rs-card rs-card--tight">
-            <h2 className="rs-card-title">Which days?</h2>
-            <p className="rs-card-note">Days with recorded trips. Tap a day, then another to include the days between.</p>
-            {all.loading ? <p className="rs-muted">Loading recorded days…</p> : (
-              <div className="rs-days" role="group" aria-label="Recorded service days">
-                <button type="button" className="rs-day" aria-pressed={!from}
-                  onClick={() => { setHint(null); setFocus(null); setQuery({ from: null, to: null }); }}>
-                  All dates
-                  <small>{plural(days.reduce((n, d) => n + d.trips, 0), "trip")}</small>
-                </button>
-                {days.map((d) => (
-                  <button key={d.date} type="button" className="rs-day" aria-pressed={inRange(d.date)}
-                    onClick={() => pickDay(d.date)}>
-                    {fmtDay(d.date)}
-                    <small>{plural(d.trips, "trip")}</small>
-                  </button>
-                ))}
-              </div>
-            )}
-            {hint && <p className="rs-item-note" role="status">{hint}</p>}
+            <DayPicker days={days} loading={all.loading} sel={{
+              ...sel,
+              pickDay: (d) => { setFocus(null); sel.pickDay(d); },
+              allDays: () => { setFocus(null); sel.allDays(); },
+            }} />
             <div style={{ marginTop: 10 }}>
-              <DirectionSwitch value={direction} onChange={(d) => { setFocus(null); setQuery({ dir: d }); }} />
+              <DirectionSwitch value={direction} onChange={(d) => { setFocus(null); sel.setDirection(d); }} />
             </div>
           </div>
 
@@ -284,16 +227,26 @@ export default function AdminStopZones() {
           {summary && dirTrips === 0 && <p className="rs-muted">No eligible trips in this direction on these days.</p>}
           {a.data && (
             <>
-              <h2 className="rs-card-title">At verified stops <span className="rs-tab-count">{verified.length}</span></h2>
-              {verified.length === 0
-                ? <p className="rs-muted">None of these stop areas sits at a verified stop.</p>
-                : <AreaList rows={verified} dirTrips={dirTrips} onPick={pick} />}
-
-              <h2 className="rs-card-title" style={{ marginTop: 16 }}>Inferred stop areas <span className="rs-tab-count">{inferred.length}</span></h2>
-              <p className="rs-card-note">Not at a verified stop: an informal stop, a terminal queue or traffic. Check on the route before acting.</p>
-              {inferred.length === 0
-                ? <p className="rs-muted">No inferred stop areas.</p>
-                : <AreaList rows={inferred} dirTrips={dirTrips} onPick={pick} />}
+              <div className="rs-toolbar">
+                <Segmented label="Show" value={kind} onChange={setKind} options={[
+                  { id: "verified", label: "At verified stops", count: verifiedCount },
+                  { id: "inferred", label: "Inferred", count: findings.length - verifiedCount },
+                ]} />
+                <label className="rs-sr" htmlFor="sz-sort">Order</label>
+                <select id="sz-sort" className="rs-select" value={sort} onChange={(e) => setSort(e.target.value)}>
+                  <option value="trips">Most trips</option>
+                  <option value="load">Fullest</option>
+                </select>
+              </div>
+              <p className="rs-card-note">
+                {kind === "verified"
+                  ? "Named by a verified stop in the registry."
+                  : "Not at a verified stop: an informal stop, a terminal queue or traffic. Check on the route before acting."}
+                {" "}Bar: share of the {dirTrips} trips that stopped. Tap a row for details.
+              </p>
+              {listed.length === 0
+                ? <p className="rs-muted">{kind === "verified" ? "None of these stop areas sits at a verified stop." : "No inferred stop areas."}</p>
+                : <StopAreaRows findings={listed} dirTrips={dirTrips} onShow={pick} />}
             </>
           )}
         </TabPanel>
@@ -309,7 +262,7 @@ export default function AdminStopZones() {
               </button>
             </div>
             <div style={{ marginTop: 10 }}>
-              <DirectionSwitch value={direction} onChange={(d) => setQuery({ dir: d })} />
+              <DirectionSwitch value={direction} onChange={sel.setDirection} />
             </div>
           </div>
           <PublishedZones direction={direction} token={pubToken} />

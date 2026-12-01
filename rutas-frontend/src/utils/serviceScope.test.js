@@ -316,7 +316,7 @@ test("pages show a stop-area error in place of the list, findings and CSV", () =
   }
   assert.equal((map.match(/\{a\.error \? \(/g) || []).length, 2);        // list and findings
   assert.match(map, /disabled=\{!a\.data\}/);                              // no CSV without stop areas
-  assert.match(map, /The Time windows and Day by day tabs are unaffected/);
+  assert.match(map, /The Time windows tab is unaffected/);
   const zones = code("pages/admin/AdminStopZones.jsx");
   assert.match(zones, /\{a\.error && <ErrorState title="Stop areas unavailable"/);
   assert.match(zones, /\{a\.data && \(/);                                  // tables only with data
