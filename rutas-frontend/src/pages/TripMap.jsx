@@ -37,7 +37,7 @@ import { hotspotLabel } from "../utils/adminFormatters";
 import { DIRECTION_OPTIONS, RM, directionForTrip, stopsForDirection, tracksByTrip } from "../utils/tripMapData";
 import {
   ROUTE_HEAT_OPTIONS, STOP_STYLE, hotspotOutline, labelBudget, markerKind,
-  markerPosition, samplePoints, segmentHeat,
+  markerPosition, samplePoints, segmentHeat, GPS_QUALITY, GPS_QUALITY_COLOR,
 } from "../utils/mapPresentation";
 import { createLatestGate, isAbortError } from "../utils/latestRequest";
 import HeatLayer from "../components/map/HeatLayer";
@@ -60,13 +60,7 @@ const GPS_DETAIL_LIMIT = 2000;          // raw readings drawn at most, on reques
 const ACCURACY_RING_ZOOM = 17;          // accuracy circles from this zoom
 const PATH_COLOR = "#fb923c";
 
-/** GPS quality: bright on the dark map, each with its meaning. */
-const GPS_QUALITY = [
-  { key: "GOOD",       label: "Good",       color: "#30d158", note: "≤ 20 m" },
-  { key: "ACCEPTABLE", label: "Acceptable", color: "#ffd60a", note: "≤ 50 m" },
-  { key: "POOR",       label: "Poor",       color: "#ff453a", note: "> 50 m, not used for stops" },
-];
-const QUALITY_COLOR = Object.fromEntries(GPS_QUALITY.map((q) => [q.key, q.color]));
+const QUALITY_COLOR = GPS_QUALITY_COLOR;
 
 /** Canvas cannot paint "var(--x)": resolve a CSS custom property to its value. */
 function canvasColor(c) {

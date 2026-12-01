@@ -176,3 +176,11 @@ export const LEGEND_SWATCH = {
   corridor: { width: 18, height: 0, borderTop: "2px solid #42a5f5", borderRadius: 0, opacity: 0.6 },
   raw:      { background: "#2e7d32", width: 6, height: 6 },
 };
+
+/** GPS reading quality: bright on the dark maps, each with its meaning. */
+export const GPS_QUALITY = [
+  { key: "GOOD",       label: "Good",       color: "#30d158", note: "≤ 20 m" },
+  { key: "ACCEPTABLE", label: "Acceptable", color: "#ffd60a", note: "≤ 50 m" },
+  { key: "POOR",       label: "Poor",       color: "#ff453a", note: "> 50 m, not used for stops" },
+];
+export const GPS_QUALITY_COLOR = Object.fromEntries(GPS_QUALITY.map((q) => [q.key, q.color]));

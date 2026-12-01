@@ -1,4 +1,4 @@
-// node --test   One approved route geometry: order, directions, bounds, demo alignment,
+// node --test   One approved route geometry: order, directions, bounds,
 // public rendering, honest stop wording, and the publish flow's safeguards.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -12,7 +12,6 @@ import {
   routeLine, ROUTE_LINES, ROUTE_BOUNDS, ROUTE_CENTER, GPS_ENVELOPE, ROUTE_GEOMETRY_VERSION, routeEnds,
 } from "../data/routeGeometry.js";
 import { haversineM, lineLengthM, nearestOnLine } from "./geo.js";
-import { createDemoPath } from "./demoJeep.js";
 import { terminalsFor, getTier, stopBasis, peakLabel, OBSERVED_NOTE } from "../pages/stopZoneLabels.js";
 import { candidateStatus, snapshotFilename } from "./stopPublication.js";
 
@@ -73,17 +72,6 @@ test("bounds, default centre and GPS envelope come from the line", () => {
   assert.ok(GPS_ENVELOPE[0][0] < a && GPS_ENVELOPE[1][0] > c && GPS_ENVELOPE[0][1] < b && GPS_ENVELOPE[1][1] > d);
 });
 
-// ── demo alignment ──────────────────────────────────────────────────────────
-test("the simulated jeepney stays on the drawn route line of its direction", () => {
-  const p = createDemoPath();
-  assert.equal(p.ok, true);
-  for (let k = 0; k < 400; k += 1) {
-    const { latlng, direction } = p.at((k * p.periodMs) / 400);
-    assert.ok(nearestOnLine(latlng, routeLine(direction)).distanceM < 0.5, `step ${k}`);
-  }
-  assert.deepEqual(p.at(0).latlng, [...routeLine("MALANDAY-RECTO")[0]]);
-});
-
 // ── every public and admin map uses this geometry ───────────────────────────
 function walk(dir) {
   return readdirSync(dir).flatMap((n) => {
@@ -102,7 +90,7 @@ test("no second route geometry in the frontend", () => {
     assert.doesNotMatch(t, /data\/corridor/, f);
     assert.doesNotMatch(t, longRun, f);
   }
-  for (const rel of ["pages/LiveRouteMap.jsx", "pages/StopZoneMap.jsx", "pages/TripMap.jsx", "components/StopZonePublishPreview.jsx", "utils/demoJeep.js"]) {
+  for (const rel of ["pages/LiveRouteMap.jsx", "pages/StopZoneMap.jsx", "pages/TripMap.jsx", "components/StopZonePublishPreview.jsx"]) {
     assert.match(code(rel), /data\/routeGeometry/, rel);
   }
   assert.match(code("pages/LiveRouteMap.jsx"), /routeLine\("MALANDAY-RECTO"\)/);
@@ -159,7 +147,3 @@ test("publish sends the reviewed fingerprint, saves a rollback file first, one d
     "stop-zones-MR-001-RECTO-MALANDAY-published-2026-06-16-04-33-07.json");
 });
 
-test("the simulated jeepney never reaches the backend", () => {
-  const demo = code("utils/demoJeep.js");
-  assert.doesNotMatch(demo, /services\/api|fetch\(|axios|XMLHttpRequest/);
-});

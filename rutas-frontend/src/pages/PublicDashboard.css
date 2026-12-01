@@ -600,20 +600,7 @@
   .pd-dir-btn { min-height: 44px; }
 }
 
-/* Demo bar: says what the purple marker is, and turns it off. */
-.pd-demo-bar {
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 8px 12px; border-radius: 12px;
-  background: rgba(196, 167, 255, 0.10); border: 1px dashed rgba(196, 167, 255, 0.45);
-  font-size: 12.5px; line-height: 1.45; color: rgba(255, 255, 255, 0.86);
-}
-.pd-demo-text { flex: 1 1 220px; }
-.pd-demo-btn {
-  min-height: 40px; padding: 6px 14px; border-radius: 999px; cursor: pointer;
-  font: inherit; font-weight: 700; color: #e9ddff;
-  background: rgba(40, 18, 70, 0.8); border: 1px solid rgba(196, 167, 255, 0.6);
-}
-.pd-demo-btn:focus-visible, .pd-dir-btn:focus-visible { outline: 2px solid #7cc4fa; outline-offset: 2px; }
+.pd-dir-btn:focus-visible { outline: 2px solid #7cc4fa; outline-offset: 2px; }
 
 /* Safe areas (notched phones, PWA standalone, WebView). */
 .pd-content { padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); }
@@ -621,7 +608,7 @@
 
 /* Touch screens of any width (landscape phones, tablets): thumb-sized targets. */
 @media (pointer: coarse) {
-  .pd-dir-btn, .pd-demo-btn { min-height: 44px; }
+  .pd-dir-btn { min-height: 44px; }
 }
 
 /* Phones: the direction chips are one compact row (scrolling sideways if it
@@ -631,3 +618,58 @@
   .pd-dir-filter::-webkit-scrollbar { display: none; }
   .pd-dir-btn { flex: none; white-space: nowrap; padding: 8px 12px; font-size: 13px; }
 }
+
+/* ══ App-style passenger page (2026-12-02): same look as the admin pages ══ */
+.pd-shell {
+  min-height: 100dvh;
+  background: radial-gradient(1200px 600px at 20% -10%, rgba(21, 101, 192, 0.35), transparent 60%), #05101f;
+  font-family: var(--font);
+  color: var(--rs-text);
+}
+.pd-app { padding: 14px 14px 28px; }
+.pd-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.pd-back { min-height: 40px; display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.pd-sub { margin: 4px 0 0; font-size: 12.5px; color: var(--rs-text-3); }
+
+.pd-feed {
+  display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px; border-radius: 999px;
+  font-size: 12.5px; font-weight: 700; border: 1px solid var(--rs-border-strong); color: var(--rs-text-2);
+}
+.pd-feed-dot { width: 8px; height: 8px; border-radius: 50%; background: #8e9ab0; }
+.pd-feed-live { color: #4ade80; border-color: rgba(48, 209, 88, 0.5); background: rgba(48, 209, 88, 0.1); }
+.pd-feed-live .pd-feed-dot { background: #30d158; box-shadow: 0 0 0 0 rgba(48, 209, 88, 0.6); animation: pd-pulse 1.8s infinite; }
+.pd-feed-updating .pd-feed-dot { background: #7cc4fa; }
+.pd-feed-error { color: #ff8a80; border-color: rgba(255, 69, 58, 0.5); }
+.pd-feed-error .pd-feed-dot { background: #ff453a; }
+@keyframes pd-pulse { 70% { box-shadow: 0 0 0 7px rgba(48, 209, 88, 0); } 100% { box-shadow: 0 0 0 0 rgba(48, 209, 88, 0); } }
+@media (prefers-reduced-motion: reduce) { .pd-feed-live .pd-feed-dot { animation: none; } }
+
+.pd-app .lrm-wrap { height: clamp(300px, calc(100dvh - 330px), 560px); border-radius: 14px; }
+.pd-note {
+  margin: 10px 0 0; padding: 9px 12px; border-radius: 10px; font-size: 12.5px; line-height: 1.5;
+  color: var(--rs-text-2); background: rgba(255, 214, 10, 0.07); border: 1px solid rgba(255, 214, 10, 0.3);
+}
+.pd-note--error { background: rgba(255, 69, 58, 0.08); border-color: rgba(255, 69, 58, 0.4); color: #ffb4ab; }
+.pd-empty { margin-top: 12px; }
+
+.pd-jeeps { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 8px; grid-template-columns: 1fr; }
+@media (min-width: 640px) { .pd-jeeps { grid-template-columns: 1fr 1fr; } }
+.pd-jeep {
+  background: var(--rs-surface); border: 1px solid var(--rs-border); border-left: 4px solid var(--status);
+  border-radius: 12px; padding: 10px 12px;
+}
+.pd-jeep.is-stale { opacity: 0.7; border-left-style: dashed; }
+.pd-jeep-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.pd-jeep-code { font-size: 16px; font-weight: 750; color: var(--rs-text); }
+.pd-jeep-status { font-size: 12.5px; font-weight: 700; }
+.pd-jeep-dir { font-size: 12.5px; color: var(--rs-text-3); margin: 2px 0 8px; }
+.pd-jeep .pd-occbar { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.pd-jeep .pd-occbar-fill { height: 100%; border-radius: 3px; }
+.pd-jeep-counts { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 6px; font-size: 13px; color: var(--rs-text-2); }
+.pd-jeep-counts strong { color: var(--rs-text); }
+.pd-jeep-over { color: #ff8a80; font-weight: 700; }
+.pd-jeep-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 4px; font-size: 12px; color: var(--rs-text-3); }
+.pd-jeep-flag { color: #fde047; }
+.pd-foot { margin: 18px 0 0; font-size: 11.5px; text-align: center; color: var(--rs-text-3); }
+
+.pd-app { padding-top: calc(14px + env(safe-area-inset-top, 0px)); padding-bottom: calc(28px + env(safe-area-inset-bottom, 0px)); }

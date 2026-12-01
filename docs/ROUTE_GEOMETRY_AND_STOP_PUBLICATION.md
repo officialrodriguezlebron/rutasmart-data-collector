@@ -64,9 +64,7 @@ No two sources claim to be the field trace, so no decision was needed from the u
 
 **Frontend (`src/data/routeGeometry.js`):**
 - **Public live map** (`LiveRouteMap`): the route line per direction and the default centre. Real jeep markers are drawn at their reported GPS positions, never snapped. Local QA measured them within about 1 px of the drawn line.
-- **Simulated jeepney** (`utils/demoJeep.js`): moves along the same lines, interpolated between vertices.
-  - **Distance from the line:** 400 sampled positions all lie within 0.5 m of it.
-  - **Label:** still "Simulated jeepney — demonstration only".
+- **Simulated jeepney:** removed from the passenger page on 2026-12-02 (`utils/demoJeep.js` deleted). Only real vehicles are drawn.
 - **Public stop map** (`StopZoneMap`): the line, terminal labels at the line's end points, and the default centre.
 - **Admin publish preview** (`StopZonePublishPreview`): both maps draw the line the zones are snapped onto.
 - **Trip Map:** default centre, GPS envelope, and fit fallback.

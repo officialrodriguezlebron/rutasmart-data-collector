@@ -4,7 +4,6 @@ import "leaflet/dist/leaflet.css";
 import { TILE_URL, TILE_OPTIONS } from "../config/basemap";
 import { routeLine, ROUTE_CENTER } from "../data/routeGeometry";
 import { DIR_LABEL, statusFor, hasPosition, agoText, escapeHtml } from "./publicStatus";
-import { DEMO_LABEL, DEMO_TICK_MS } from "../utils/demoJeep";
 import "./LiveRouteMap.css";
 
 /**
@@ -19,12 +18,7 @@ import "./LiveRouteMap.css";
  * dashed and labelled "last seen"). Jeepneys that stopped reporting are not
  * passed in: an old coordinate is never drawn as a vehicle.
  *
- * The simulated jeepney is a separate, distinct marker (square, purple,
- * "DEMO") driven by `demo` (utils/demoJeep.js). It is never counted, never
- * framed by fitBounds and never shares a layer with real vehicles. It moves
- * once a second only while the page is visible, and not at all when the
- * viewer prefers reduced motion. Every timer and listener is removed on
- * unmount.
+ * Only real vehicles are drawn: nothing simulated is ever shown.
  */
 
 function idSignature(list) {
@@ -69,36 +63,12 @@ function markerIcon(j) {
   });
 }
 
-const DEMO_ICON = L.divIcon({
-  className: "",
-  html: `<div class="lrm-demo" aria-hidden="true"><span>DEMO</span></div>`,
-  iconSize: [44, 32],
-  iconAnchor: [22, 16],
-});
-
-function demoPopupHtml(direction) {
-  return `
-    <div class="lrm-popup">
-      <div class="lrm-popup-code">${escapeHtml(DEMO_LABEL)}</div>
-      <div class="lrm-popup-dir">Shown going ${escapeHtml(DIR_LABEL[direction] || "")}</div>
-      <div class="lrm-popup-stale" style="color:rgba(255,255,255,0.8)">Not a real vehicle — do not wait
-        for it. It shows how a jeepney appears on this map, moving along the route at about four
-        times real speed. It is not counted as an active jeepney.</div>
-    </div>`;
-}
-
-function prefersReducedMotion() {
-  return typeof window !== "undefined" && typeof window.matchMedia === "function"
-    && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-
-export default function LiveRouteMap({ jeepneys = [], direction = "all", height, demo = null }) {
+export default function LiveRouteMap({ jeepneys = [], direction = "all", height }) {
   const elRef = useRef(null);
   const mapRef = useRef(null);
   const markersRef = useRef(new Map());
   const corridorRef = useRef(null);
   const lastFitRef = useRef("");
-  const demoMarkerRef = useRef(null);
 
   // ── Create the map once (effects below run after it, in this order) ────
   useEffect(() => {
@@ -126,13 +96,12 @@ export default function LiveRouteMap({ jeepneys = [], direction = "all", height,
       window.removeEventListener("orientationchange", resize);
       map.remove();
       mapRef.current = null;
-      demoMarkerRef.current = null;
       markers.clear();
     };
   }, []);
 
   // ── Approved route line (data/routeGeometry.js), redrawn only when the
-  //    direction filter changes. The demo marker moves along these same lines.
+  //    direction filter changes.
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -183,7 +152,7 @@ export default function LiveRouteMap({ jeepneys = [], direction = "all", height,
       }
     });
 
-    // Re-frame only when the set of REAL vehicles changes (never for the demo).
+    // Re-frame only when the set of vehicles changes.
     const sig = idSignature(plottable) + "|" + direction;
     if (sig !== lastFitRef.current && plottable.length > 0) {
       lastFitRef.current = sig;
@@ -195,51 +164,12 @@ export default function LiveRouteMap({ jeepneys = [], direction = "all", height,
     if (plottable.length === 0) lastFitRef.current = "";
   }, [jeepneys, direction]);
 
-  // ── Simulated jeepney ──────────────────────────────────────────────────
-  const demoOn = Boolean(demo?.enabled && demo?.path?.ok);
-  useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return undefined;
-    if (!demoOn) {
-      if (demoMarkerRef.current) { map.removeLayer(demoMarkerRef.current); demoMarkerRef.current = null; }
-      return undefined;
-    }
-    const path = demo.path;
-    const first = path.at(Date.now());
-    const marker = L.marker(first.latlng, {
-      icon: DEMO_ICON, keyboard: true, alt: DEMO_LABEL, title: DEMO_LABEL, zIndexOffset: 100,
-    }).bindPopup(demoPopupHtml(first.direction), { className: "lrm-popup-wrap", maxWidth: 260 }).addTo(map);
-    const el = marker.getElement?.();
-    if (el) el.setAttribute("aria-label", DEMO_LABEL);
-    demoMarkerRef.current = marker;
-
-    let timer = null;
-    let lastDir = first.direction;
-    const tick = () => {
-      const p = path.at(Date.now());
-      marker.setLatLng(p.latlng);
-      if (p.direction !== lastDir) { lastDir = p.direction; marker.setPopupContent(demoPopupHtml(p.direction)); }
-    };
-    const start = () => { if (timer == null && !prefersReducedMotion()) timer = setInterval(tick, DEMO_TICK_MS); };
-    const stop = () => { if (timer != null) { clearInterval(timer); timer = null; } };
-    const onVis = () => { if (document.visibilityState === "hidden") stop(); else { tick(); start(); } };
-    if (document.visibilityState !== "hidden") start();
-    document.addEventListener("visibilitychange", onVis);
-    return () => {
-      stop();
-      document.removeEventListener("visibilitychange", onVis);
-      map.removeLayer(marker);
-      demoMarkerRef.current = null;
-    };
-  }, [demoOn, demo]);
-
   return (
     <div className="lrm-wrap" style={height ? { height } : undefined}>
       <div ref={elRef} className="lrm-canvas" role="region" aria-label="Map of jeepneys on the Malanday to Recto route" />
       <div className="lrm-legend" aria-hidden="true">
         <span><i className="lrm-key lrm-key--live" /> Real jeepney</span>
         <span><i className="lrm-key lrm-key--stale" /> Last seen (not current)</span>
-        {demoOn && <span><i className="lrm-key lrm-key--demo" /> Simulated — demo only</span>}
       </div>
     </div>
   );

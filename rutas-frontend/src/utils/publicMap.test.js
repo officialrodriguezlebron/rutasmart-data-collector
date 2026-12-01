@@ -1,16 +1,12 @@
-// node --test   Public passenger map: freshness, escaping, simulated jeepney, resume polling.
+// node --test   Public passenger map: freshness, escaping, real vehicles only, resume polling.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { freshnessOf, ageMs, agoText, escapeHtml, hasPosition } from "../pages/publicStatus.js";
-import { createDemoPath, validateLine, demoEnabled, DEMO_LABEL, DEMO_SPEED_MS } from "./demoJeep.js";
 import { createVisibilityPoller } from "./visibilityPoller.js";
-import { routeLine } from "../data/routeGeometry.js";
-const CORRIDOR = routeLine("MALANDAY-RECTO");
-const RETURN_CORRIDOR = routeLine("RECTO-MALANDAY");
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), "..");
 const code = (rel) => readFileSync(join(SRC, rel), "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
@@ -49,65 +45,37 @@ test("conductor-entered text is escaped before it goes into popup or pin HTML", 
   assert.match(map, /escapeHtml\(j\.jeep_code \?\? "Jeepney"\)/);
   assert.match(map, /const label = escapeHtml\(/);
   // the two HTML builders never interpolate raw conductor text
-  const html = map.slice(map.indexOf("function popupHtml"), map.indexOf("const DEMO_ICON"));
+  const html = map.slice(map.indexOf("function popupHtml"), map.indexOf("export default function LiveRouteMap"));
   assert.doesNotMatch(html, /\$\{j\.jeep_code/);
 });
 
-// ── simulated jeepney ───────────────────────────────────────────────────────
-test("the demo follows the approved corridor, deterministically, in both directions", () => {
-  const p = createDemoPath();
-  assert.equal(p.ok, true);
-  const t = Date.parse("2026-12-01T04:00:00Z");
-  assert.deepEqual(p.at(t), p.at(t));                         // reload / second tab: same place
-  const a = p.at(t), b = p.at(t + p.periodMs);                // loops (to float precision)
-  assert.equal(a.direction, b.direction);
-  assert.ok(Math.abs(a.latlng[0] - b.latlng[0]) < 1e-9 && Math.abs(a.latlng[1] - b.latlng[1]) < 1e-9);
-  assert.deepEqual(p.at(0).latlng, CORRIDOR[0]);              // starts at Malanday
-  const dirs = new Set();
-  for (let k = 0; k < 40; k += 1) dirs.add(p.at(k * p.periodMs / 40).direction);
-  assert.deepEqual([...dirs].sort(), ["MALANDAY-RECTO", "RECTO-MALANDAY"]);
-  // every sampled position lies within the corridor's bounding box
-  const pts = [...CORRIDOR, ...RETURN_CORRIDOR];
-  const [minLat, maxLat] = [Math.min(...pts.map((q) => q[0])), Math.max(...pts.map((q) => q[0]))];
-  for (let k = 0; k < 200; k += 1) {
-    const { latlng } = p.at(k * p.periodMs / 200);
-    assert.ok(latlng[0] >= minLat - 1e-9 && latlng[0] <= maxLat + 1e-9);
+// ── real vehicles only (the demo jeepney was removed on 2026-12-02) ─────────
+test("no simulated or demo jeepney anywhere in the frontend", () => {
+  assert.equal(existsSync(join(SRC, "utils", "demoJeep.js")), false);
+  const walk = (d) => readdirSync(d).flatMap((n) => {
+    const f = join(d, n);
+    return statSync(f).isDirectory() ? walk(f) : [f];
+  });
+  for (const f of walk(SRC)) {
+    if (!/\.(js|jsx|css)$/.test(f) || f.endsWith(".test.js")) continue;
+    assert.doesNotMatch(readFileSync(f, "utf8"), /demoJeep|DEMO_LABEL|lrm-demo|Simulated jeepney/, f);
   }
-  assert.ok(DEMO_SPEED_MS > 0 && p.periodMs > 10 * 60_000);    // a sensible pace, not a blur
 });
 
-test("an invalid route line gives a demo-unavailable state, never invented coordinates", () => {
-  assert.equal(createDemoPath([], RETURN_CORRIDOR).ok, false);
-  assert.match(createDemoPath([[14.6, 120.98], [Number.NaN, 120.9]], RETURN_CORRIDOR).reason, /non-numeric/);
-  assert.match(createDemoPath([[0, 0], [0.1, 0.1]], RETURN_CORRIDOR).reason, /outside Metro Manila/);
-  assert.match(createDemoPath(CORRIDOR, [[14.6, 120.98], [14.61, 120.98]]).reason, /shorter than 5 km/);
-  assert.equal(validateLine(CORRIDOR).ok, true);
-});
-
-test("the demo can be switched off without touching real vehicles", () => {
-  assert.equal(demoEnabled({ env: undefined, search: "", stored: null }), true);
-  assert.equal(demoEnabled({ env: "off", search: "?demo=on", stored: "on" }), false);   // build switch wins
-  assert.equal(demoEnabled({ env: undefined, search: "?demo=off", stored: "on" }), false);
-  assert.equal(demoEnabled({ env: undefined, search: "", stored: "off" }), false);
-  assert.equal(demoEnabled({ env: undefined, search: "?demo=on", stored: "off" }), true);
-});
-
-test("the demo is labelled, never counted, never framed and cleaned up", () => {
-  assert.equal(DEMO_LABEL, "Simulated jeepney — demonstration only");
+test("counts, the Live label and seats come from real, current data only", () => {
   const map = code("pages/LiveRouteMap.jsx");
-  assert.match(map, /alt: DEMO_LABEL, title: DEMO_LABEL/);
-  assert.match(map, /el\.setAttribute\("aria-label", DEMO_LABEL\)/);
-  // fitBounds only ever sees real vehicles
-  assert.match(map, /L\.latLngBounds\(plottable\.map/);
-  // cleanup: interval cleared, visibility listener removed, marker removed
-  assert.match(map, /return \(\) => \{\s*stop\(\);\s*document\.removeEventListener\("visibilitychange", onVis\);\s*map\.removeLayer\(marker\);/);
-  assert.match(map, /if \(timer == null && !prefersReducedMotion\(\)\) timer = setInterval\(tick, DEMO_TICK_MS\)/);
+  assert.match(map, /L\.latLngBounds\(plottable\.map/);                   // framing sees vehicles only
   const page = code("pages/PublicDashboard.jsx");
-  assert.match(page, /const jeepneys {2}= useMemo\(\(\) => all\.filter/);      // counts come from real data only
+  assert.match(page, /const jeepneys {2}= useMemo\(\(\) => all\.filter/);
   assert.match(page, /const total {5}= jeepneys\.length;/);
-  assert.match(page, /liveCount === 0 \? \{ key: "idle"/);                     // never "Live" because of the demo
-  assert.match(page, /const current {3}= jeepneys\.filter\(j => j\._fresh === "live"\);/);   // seats only from current data
-  assert.match(page, /const current {3}= jeepneys\.filter\(j => j\._fresh === "live"\);/);  // seats only from current data
+  assert.match(page, /liveCount === 0 \? \{ key: "idle"/);
+  assert.match(page, /const current {3}= jeepneys\.filter\(j => j\._fresh === "live"\);/);
+});
+
+test("the passenger page has a back button that never leaves a dead end", () => {
+  const page = code("pages/PublicDashboard.jsx");
+  assert.match(page, /aria-label="Go back"/);
+  assert.match(page, /location\.key !== "default" \? navigate\(-1\) : navigate\("\/"\)/);
 });
 
 test("not-reporting trips are listed but never drawn; stale ones are drawn as last seen", () => {

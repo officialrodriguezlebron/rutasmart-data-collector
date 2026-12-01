@@ -7,7 +7,9 @@ import { TILE_URL, TILE_ATTRIBUTION, TILE_MAX_ZOOM } from "../../config/basemap"
 import { useRouteLine } from "../../components/map/useRouteLine";
 import { ROUTE_CENTER } from "../../data/routeGeometry";
 import { hotspotLabel, HOTSPOT_LABEL_TONE } from "../../utils/adminFormatters";
-import { ROUTE_HEAT_OPTIONS, hotspotOutline, markerKind, markerPosition, segmentHeat } from "../../utils/mapPresentation";
+import {
+  ROUTE_HEAT_OPTIONS, hotspotOutline, markerKind, markerPosition, segmentHeat, GPS_QUALITY,
+} from "../../utils/mapPresentation";
 import {
   DIRECTIONS, DIRECTION_LABEL, fmtDay, fmtPct, plural, windowLabel, manilaTime,
   stopAreaFindings, stopAreaLabel, stopAreaSentence,
@@ -15,6 +17,8 @@ import {
 import { viewStopAreas } from "../../utils/stopAreaView";
 import { downloadCsv } from "../../utils/csv";
 import HeatLayer from "../../components/map/HeatLayer";
+import GpsReadingsLayer, { ACCURACY_RING_ZOOM } from "../../components/map/GpsReadingsLayer";
+import { useTripReadings, READINGS_MAX_TRIPS } from "../../components/map/useTripReadings";
 import {
   EmptyState, ErrorState, SkeletonMetrics, capacityStatus, useStopAreas,
   Tabs, TabPanel, Segmented, DirectionSwitch, WindowCards, StopAreaRows, MapAutoSize,
@@ -123,6 +127,9 @@ export default function AdminMap() {
   const [selectedId, setSelectedId] = useState(null);
   const [mapZoom, setMapZoom] = useState(13);
   const [mapRef, mapHeight] = useFitHeight(40, 280);
+  // Raw GPS readings of the trips in view (newest first, capped and sampled).
+  const [showGps, setShowGps] = useState(false);
+  const [gpsShow, setGpsShow] = useState({ GOOD: true, ACCEPTABLE: true, POOR: true });
   const [kind, setKind] = useState("all");
   const [sort, setSort] = useState("trips");
 
@@ -150,6 +157,13 @@ export default function AdminMap() {
       every eligible trip — not GPS reading density. Same response as the
       stop areas. */
   const heat = useMemo(() => segmentHeat(a.segments, mapZoom), [a.segments, mapZoom]);
+  const gpsTripIds = trip ? [trip.trip_id] : summary?.eligible_trip_ids;
+  const gps = useTripReadings(gpsTripIds, showGps);
+  const toggleGps = () => {
+    // The readings read best without the occupancy glow over them.
+    if (!showGps) setShowHeat(false);
+    setShowGps(!showGps);
+  };
   const listed = useMemo(() => viewStopAreas(findings, { kind, sort }), [findings, kind, sort]);
   const verifiedCount = findings.filter((f) => f.verified).length;
 
@@ -259,6 +273,9 @@ export default function AdminMap() {
                           {label}
                         </button>
                       ))}
+                      <button type="button" aria-pressed={showGps} className="rs-chip rs-chip-gps" onClick={toggleGps}>
+                        GPS
+                      </button>
                     </div>
                     <MapContainer
                       key={`${direction}|${trip?.trip_id ?? "all"}`}
@@ -278,6 +295,7 @@ export default function AdminMap() {
                       )}
 
                       <HeatLayer points={heat.points} options={ROUTE_HEAT_OPTIONS} visible={showHeat} />
+                      {showGps && <GpsReadingsLayer readings={gps.readings} zoom={mapZoom} show={gpsShow} />}
 
                       {showHotspots && findings.map((f) => {
                         const c = f.cluster;
@@ -295,8 +313,8 @@ export default function AdminMap() {
                             radius={selected ? 12 : 6 + Math.min(6, Math.round(((f.trips ?? 1) / Math.max(dirTrips, 1)) * 6))}
                             pathOptions={{
                               fillColor: st.fill,
-                              fillOpacity: dim ? 0.2 : 0.85,
-                              opacity: dim ? 0.35 : 1,
+                              fillOpacity: dim ? 0.2 : showGps && !selected ? 0.3 : 0.85,
+                              opacity: dim ? 0.35 : showGps && !selected ? 0.55 : 1,
                               color: selected ? "#ffffff" : "rgba(229,231,235,0.9)",
                               weight: selected ? 3 : outline.weight,
                               dashArray: selected ? null : outline.dashArray,
@@ -342,6 +360,25 @@ export default function AdminMap() {
                       })}
                     </MapContainer>
                   </div>
+                  {showGps ? (
+                    <div className="tm-gpsbar" role="group" aria-label="GPS readings shown">
+                      {GPS_QUALITY.map(({ key, label, color }) => (
+                        <button key={key} type="button" className="rs-chip" aria-pressed={gpsShow[key]}
+                          onClick={() => setGpsShow((g) => ({ ...g, [key]: !g[key] }))}>
+                          <span className="rs-legend-dot" style={{ background: color }} aria-hidden="true" />
+                          {label} {gps.counts[key].toLocaleString()}
+                        </button>
+                      ))}
+                      <span className="tm-gpsbar-note">
+                        {gps.loading ? "Loading GPS readings…"
+                          : `${gps.readings.length.toLocaleString()} of ${gps.total.toLocaleString()} readings from ${plural(gps.trips, "trip")}`
+                            + (gps.readings.length < gps.total ? " (evenly sampled)" : "")
+                            + (gps.capped ? ` · newest ${READINGS_MAX_TRIPS} trips only` : "")
+                            + (mapZoom < ACCURACY_RING_ZOOM ? " · zoom in for accuracy circles" : " · circle = reported accuracy")}
+                        {gps.error && ` · ${gps.error}`}
+                      </span>
+                    </div>
+                  ) : (
                   <div className="rs-legend-row" role="group" aria-label="Map legend">
                     {OCCUPANCY_BANDS.map(({ pct, band }) => (
                       <span key={pct}>
@@ -351,6 +388,7 @@ export default function AdminMap() {
                     ))}
                     <span><span className="rs-legend-line" style={{ background: corridorColor }} aria-hidden="true" />Route</span>
                   </div>
+                  )}
                   {findings.length === 0 && (
                     <p className="rs-card-note" style={{ marginTop: 8 }}>No repeated stop areas were found for these trips.</p>
                   )}
